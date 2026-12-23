@@ -1,3 +1,4 @@
+import { haptics } from '../audio/Haptics';
 import { synthAudio } from '../audio/SynthAudio';
 import {
   createBossForWave,
@@ -5,6 +6,7 @@ import {
   generatePegBoard,
 } from './BoardGenerator';
 import {
+  AIM_CANCEL_Y,
   BALL_RADIUS,
   BOARD_H,
   BOARD_W,
@@ -19,6 +21,7 @@ import {
   MIN_AIM_ANGLE,
   SLOT_TOP,
   SUPERNOVA_RADIUS,
+  THUMB_ZONE_Y,
   TITAN_RADIUS,
   clamp,
   getDamageStyle,
@@ -45,6 +48,7 @@ import type {
   RelicId,
   RunSummary,
   UpgradeId,
+  Vec2,
 } from './types';
 
 export type HudListener = (snapshot: HudSnapshot) => void;
@@ -85,6 +89,9 @@ export class GameController {
   // Turn & Launch State
   private aimAngle = Math.PI * 0.5;
   private isDragging = false;
+  private isAimCancelled = false;
+  private thumbMode = false;
+  private thumbPointer: Vec2 | null = null;
   private activePointerId: number | null = null;
   private launcherRecoil = 0;
 
@@ -118,13 +125,18 @@ export class GameController {
     const onPointerDown = (e: PointerEvent) => this.handlePointerDown(e);
     const onPointerMove = (e: PointerEvent) => this.handlePointerMove(e);
     const onPointerUp = (e: PointerEvent) => this.handlePointerUp(e);
-    const onPointerCancel = (e: PointerEvent) => this.handlePointerUp(e);
+    const onPointerCancel = (e: PointerEvent) => this.handlePointerCancel(e);
+    const onTouchBlock = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+    };
 
     window.addEventListener('resize', onResize);
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointercancel', onPointerCancel);
+    canvas.addEventListener('touchstart', onTouchBlock, { passive: false });
+    canvas.addEventListener('touchmove', onTouchBlock, { passive: false });
 
     this.lastTimestamp = performance.now();
     this.rafId = requestAnimationFrame((ts) => this.loop(ts));
@@ -137,6 +149,8 @@ export class GameController {
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerup', onPointerUp);
       canvas.removeEventListener('pointercancel', onPointerCancel);
+      canvas.removeEventListener('touchstart', onTouchBlock);
+      canvas.removeEventListener('touchmove', onTouchBlock);
       this.canvas = null;
       this.ctx = null;
     };
@@ -327,9 +341,27 @@ export class GameController {
   }
 
   private updateAimFromPoint(x: number, y: number): void {
-    let dx = x - LAUNCHER_X;
+    // Check extreme bottom-edge cancel zone
+    const nowCancelled = y >= AIM_CANCEL_Y;
+    if (nowCancelled !== this.isAimCancelled) {
+      this.isAimCancelled = nowCancelled;
+      haptics.pulseTick();
+    }
+
+    this.thumbPointer = { x, y };
+
+    // Ergonomic lower-half thumb aiming: sweep full [-70°, +70°] horizontally without occluding cannon or trajectory
+    if (this.thumbMode) {
+      const nx = clamp((x - BOARD_W * 0.5) / (BOARD_W * 0.4), -1, 1);
+      const curved = Math.sign(nx) * Math.pow(Math.abs(nx), 1.12);
+      const halfSpan = (MAX_AIM_ANGLE - MIN_AIM_ANGLE) * 0.5;
+      this.aimAngle = clamp(Math.PI * 0.5 - curved * halfSpan, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
+      return;
+    }
+
+    // Direct upper-half aiming (great for mouse precision or direct taps)
+    const dx = x - LAUNCHER_X;
     let dy = y - LAUNCHER_Y;
-    // Allow comfortable aiming even if thumb touches slightly above launcher
     if (dy < 26) {
       dy = 26;
     }
@@ -342,15 +374,18 @@ export class GameController {
     if (this.phase !== 'AIMING') return;
     if (this.activePointerId !== null) return;
 
+    const pt = this.getBoardCoords(e);
     this.activePointerId = e.pointerId;
     this.isDragging = true;
+    this.isAimCancelled = false;
+    this.thumbMode = pt.y >= THUMB_ZONE_Y;
+
     try {
       this.canvas?.setPointerCapture(e.pointerId);
     } catch {
       // ignore if capture unavailable
     }
 
-    const pt = this.getBoardCoords(e);
     this.updateAimFromPoint(pt.x, pt.y);
   }
 
@@ -362,16 +397,34 @@ export class GameController {
     this.updateAimFromPoint(pt.x, pt.y);
   }
 
+  private handlePointerCancel(e: PointerEvent): void {
+    if (!this.isDragging || e.pointerId !== this.activePointerId) return;
+    this.isDragging = false;
+    this.isAimCancelled = false;
+    this.thumbMode = false;
+    this.thumbPointer = null;
+    this.activePointerId = null;
+  }
+
   private handlePointerUp(e: PointerEvent): void {
     if (!this.isDragging || e.pointerId !== this.activePointerId) return;
 
+    const pt = this.getBoardCoords(e);
+    this.updateAimFromPoint(pt.x, pt.y);
+    const cancelled = this.isAimCancelled;
+
     this.isDragging = false;
+    this.isAimCancelled = false;
+    this.thumbMode = false;
+    this.thumbPointer = null;
     this.activePointerId = null;
 
     if (this.phase !== 'AIMING') return;
+    if (cancelled) {
+      synthAudio.playUiClick(false);
+      return;
+    }
 
-    const pt = this.getBoardCoords(e);
-    this.updateAimFromPoint(pt.x, pt.y);
     this.fireTurnVolley();
   }
 
@@ -409,7 +462,7 @@ export class GameController {
       }
     }
 
-    // Visual animations (boss idle rotation, peg spawn-in, slot bounce decay)
+    // Visual animations (boss idle rotation, peg spring recoil, slot bounce decay)
     this.updateVisualAnimations(rawDt);
 
     // Fixed-step physics (multiplied cleanly by 1x / 2x / 3x during DROPPING!)
@@ -446,12 +499,24 @@ export class GameController {
     if (this.boss.scaleKick > 0) this.boss.scaleKick = Math.max(0, this.boss.scaleKick - dt * 6.5);
     if (this.launcherRecoil > 0) this.launcherRecoil = Math.max(0, this.launcherRecoil - dt * 7);
 
+    // Damped harmonic spring (k=420, damping=14) drives crisp 1.0 -> 0.78 -> 1.45 -> 1.0 elastic bounce
+    const springK = 420;
+    const springDamp = 14;
     for (let i = 0; i < this.pegs.length; i++) {
       const p = this.pegs[i];
       if (!p.alive) continue;
       if (p.spawnAnim < 1) p.spawnAnim = Math.min(1, p.spawnAnim + dt * 4.2);
       if (p.hitFlash > 0) p.hitFlash = Math.max(0, p.hitFlash - dt * 5.2);
       if (p.scaleKick > 0) p.scaleKick = Math.max(0, p.scaleKick - dt * 6.5);
+
+      if (Math.abs(p.springScale - 1) > 0.002 || Math.abs(p.springVel) > 0.01) {
+        const accel = (1 - p.springScale) * springK - p.springVel * springDamp;
+        p.springVel += accel * dt;
+        p.springScale = clamp(p.springScale + p.springVel * dt, 0.65, 1.52);
+      } else {
+        p.springScale = 1;
+        p.springVel = 0;
+      }
     }
 
     for (let i = 0; i < this.slots.length; i++) {
@@ -681,6 +746,7 @@ export class GameController {
     isGhostPass: boolean
   ): void {
     this.turnCombo++;
+    this.effects.triggerComboPulse();
     ball.bounces++;
 
     // Stacking Crit relic
@@ -704,9 +770,16 @@ export class GameController {
       else ball.color = COLORS.cyan;
     }
 
-    // Peg visual kick
+    // Peg elastic squash-rebound (1.0 -> 0.78 -> 1.45 -> 1.0) & hit flash
     peg.hitFlash = 1;
     peg.scaleKick = 1;
+    peg.lit = true;
+    peg.springScale = 0.78;
+    peg.springVel = 14.5;
+
+    // Crisp fading expanding light ring on every struck peg
+    const ringColor = this.getPegAccentColor(peg);
+    this.effects.spawnShockwave(peg.x, peg.y, peg.radius * 3.1, ringColor, 2.2, 0.28);
 
     // Pentatonic ascending audio ping!
     synthAudio.playPegHit(this.turnCombo - 1, ball.critChance > 0.45, ball.isSupernova);
@@ -744,6 +817,21 @@ export class GameController {
     }
   }
 
+  private getPegAccentColor(peg: Peg): string {
+    switch (peg.type) {
+      case 'bomb':
+        return COLORS.orange;
+      case 'divider':
+        return COLORS.green;
+      case 'electric':
+        return COLORS.violet;
+      case 'corrupted':
+        return COLORS.red;
+      default:
+        return peg.lit ? COLORS.yellow : COLORS.cyan;
+    }
+  }
+
   private triggerPegEffect(
     peg: Peg,
     ball: Ball,
@@ -753,15 +841,25 @@ export class GameController {
   ): void {
     if (!peg.alive) return;
 
+    if (fromChain) {
+      peg.hitFlash = 1;
+      peg.lit = true;
+      peg.springScale = 0.78;
+      peg.springVel = 14.5;
+      this.effects.triggerComboPulse();
+      this.effects.spawnShockwave(peg.x, peg.y, peg.radius * 2.9, this.getPegAccentColor(peg), 2, 0.26);
+    }
+
     peg.hp -= 1;
     const destroyed = peg.hp <= 0;
     if (destroyed) {
       peg.alive = false;
+      this.effects.spawnPegPop(peg.x, peg.y, peg.radius, this.getPegAccentColor(peg));
     }
 
     switch (peg.type) {
       case 'normal': {
-        this.effects.spawnBurst(x, y, COLORS.cyan, fromChain ? 5 : 8, 55, 185, 2.8);
+        this.effects.spawnBurst(x, y, peg.lit ? COLORS.yellow : COLORS.cyan, fromChain ? 5 : 8, 55, 185, 2.8);
         this.effects.pulseGrid(0.18, COLORS.cyan);
         break;
       }
@@ -771,6 +869,7 @@ export class GameController {
         const blastMult = 1 + doubleStacks * 0.85;
 
         synthAudio.playBomb(doubleStacks > 0);
+        haptics.pulseShort();
         this.effects.spawnShockwave(peg.x, peg.y, radius, COLORS.orange, 4.5, 0.36);
         this.effects.spawnBurst(peg.x, peg.y, COLORS.orange, 22, 90, 320, 3.8);
         this.effects.spawnBurst(peg.x, peg.y, COLORS.yellow, 10, 60, 210, 2.8);
@@ -851,6 +950,7 @@ export class GameController {
 
   private triggerChainLightning(originPeg: Peg, ball: Ball, maxTargets: number): void {
     synthAudio.playElectric();
+    haptics.pulseShort();
     this.effects.pulseGrid(0.42, COLORS.violet);
     this.effects.spawnBurst(originPeg.x, originPeg.y, COLORS.violet, 12, 70, 240, 2.8);
 
@@ -909,9 +1009,9 @@ export class GameController {
       ball.reboundCount += 1;
       const turboStacks = this.getRelicCount('turbo_rebound');
 
-      // Catapult back upward with bonus energy!
+      // Catapult back upward with weighted energy matching GRAVITY = 940!
       ball.y = SLOT_TOP - ball.radius - 2;
-      ball.vy = -(755 + Math.random() * 75);
+      ball.vy = -(865 + Math.random() * 85);
       ball.vx = clamp(ball.vx * 0.65 + (Math.random() - 0.5) * 260, -280, 280);
       ball.multiplier *= turboStacks > 0 ? 1.85 + (turboStacks - 1) * 0.5 : 1.35;
       ball.lowSpeedTimer = 0;
@@ -987,6 +1087,7 @@ export class GameController {
       this.boss.shield -= absorbed;
       remaining -= absorbed;
       if (this.boss.shield === 0) {
+        haptics.pulseHeavy();
         this.effects.spawnShockwave(this.boss.x, this.boss.y, 95, COLORS.shield, 4, 0.4);
         this.effects.spawnTextPop(this.boss.x, this.boss.y + 44, '¡ESCUDO ROTO!', COLORS.shield, 1.05);
       }
@@ -1030,6 +1131,7 @@ export class GameController {
     this.waveClearDelay = 1.05;
 
     synthAudio.playWaveClear();
+    haptics.pulseHeavy();
     this.effects.spawnShockwave(this.boss.x, this.boss.y, 210, this.boss.accentColor, 5, 0.65);
     this.effects.spawnShockwave(this.boss.x, this.boss.y, 150, COLORS.gold, 4, 0.5);
     this.effects.spawnBurst(this.boss.x, this.boss.y, this.boss.accentColor, 42, 100, 420, 4.4);
@@ -1183,6 +1285,9 @@ export class GameController {
       effects: this.effects,
       aimAngle: this.aimAngle,
       isAiming: this.isDragging,
+      isAimCancelled: this.isAimCancelled,
+      thumbMode: this.thumbMode,
+      thumbPointer: this.thumbPointer,
       trajectory,
       launcherRecoil: this.launcherRecoil,
       ballsReady: this.phase === 'DROPPING' ? this.launchQueue : this.getBallsPerTurn(),

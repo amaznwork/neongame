@@ -108,8 +108,20 @@ export interface Peg {
   hitFlash: number;
   pulsePhase: number;
   scaleKick: number;
+  springScale: number;
+  springVel: number;
+  lit: boolean;
   alive: boolean;
   spawnAnim: number;
+}
+
+export interface PegPopEffect {
+  x: number;
+  y: number;
+  radius: number;
+  color: string;
+  life: number;
+  maxLife: number;
 }
 
 export interface CollectorSlot {

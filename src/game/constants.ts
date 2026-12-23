@@ -23,11 +23,11 @@ export const SLOT_TOP = 708;
 export const SLOT_BOTTOM = 786;
 export const SLOT_COUNT = 5;
 
-// Physics constants
+// Physics constants — calibrated for crisp weight and rhythmic bounces
 export const SUBSTEPS = 4;
 export const FIXED_DT = 1 / 60;
-export const GRAVITY = 720;
-export const LAUNCH_SPEED = 590;
+export const GRAVITY = 940;
+export const LAUNCH_SPEED = 685;
 export const BALL_RADIUS = 7.5;
 export const TITAN_RADIUS = 11.5;
 export const SUPERNOVA_RADIUS = 12.5;
@@ -41,6 +41,8 @@ export const MAX_REBOUNDS_PER_BALL = 5;
 
 export const MIN_AIM_ANGLE = Math.PI * 0.11; // ~20 deg below right horizontal
 export const MAX_AIM_ANGLE = Math.PI * 0.89; // ~20 deg below left horizontal
+export const THUMB_ZONE_Y = BOARD_H * 0.48; // Lower half ergonomic drag zone
+export const AIM_CANCEL_Y = BOARD_H - 58; // Extreme bottom edge cancels shot
 
 export const COLORS = {
   bg: '#07070d',

@@ -54,7 +54,7 @@ export default function App() {
 
         {hud.phase === 'AIMING' && (
           <div className="aim-prompt" aria-hidden="true">
-            ARRASTRA Y SUELTA
+            DESLIZA ABAJO · SUELTA PARA DISPARAR
           </div>
         )}
 

@@ -4,6 +4,7 @@ import type {
   LaserBeam,
   LightningBolt,
   Particle,
+  PegPopEffect,
   Shockwave,
   Vec2,
 } from './types';
@@ -14,6 +15,7 @@ const MAX_NUMBERS = 64;
 export class EffectsEngine {
   public particles: Particle[] = [];
   public shockwaves: Shockwave[] = [];
+  public pegPops: PegPopEffect[] = [];
   public lightning: LightningBolt[] = [];
   public lasers: LaserBeam[] = [];
   public numbers: FloatingNumber[] = [];
@@ -27,10 +29,12 @@ export class EffectsEngine {
   public gridPulseColor: string = COLORS.cyan;
   public screenFlash = 0;
   public screenFlashColor: string = COLORS.white;
+  public comboPulse = 0;
 
   public clear(): void {
     this.particles.length = 0;
     this.shockwaves.length = 0;
+    this.pegPops.length = 0;
     this.lightning.length = 0;
     this.lasers.length = 0;
     this.numbers.length = 0;
@@ -40,6 +44,22 @@ export class EffectsEngine {
     this.hitstopTimer = 0;
     this.gridPulse = 0;
     this.screenFlash = 0;
+    this.comboPulse = 0;
+  }
+
+  public triggerComboPulse(): void {
+    this.comboPulse = 1;
+  }
+
+  public spawnPegPop(x: number, y: number, radius: number, color: string): void {
+    this.pegPops.push({
+      x,
+      y,
+      radius,
+      color,
+      life: 0.24,
+      maxLife: 0.24,
+    });
   }
 
   public triggerHitstop(durationSec = 0.025): void {
@@ -220,12 +240,23 @@ export class EffectsEngine {
       this.shakeY = 0;
     }
 
-    // Grid pulse & screen flash decay
+    // Grid pulse, combo beat & screen flash decay
     if (this.gridPulse > 0) {
       this.gridPulse = Math.max(0, this.gridPulse - dt * 2.2);
     }
+    if (this.comboPulse > 0) {
+      this.comboPulse = Math.max(0, this.comboPulse - dt * 6.5);
+    }
     if (this.screenFlash > 0) {
       this.screenFlash = Math.max(0, this.screenFlash - dt * 2.6);
+    }
+
+    // Update elastic shattered peg pops
+    for (let i = this.pegPops.length - 1; i >= 0; i--) {
+      this.pegPops[i].life -= dt;
+      if (this.pegPops[i].life <= 0) {
+        this.pegPops.splice(i, 1);
+      }
     }
 
     // Update particles

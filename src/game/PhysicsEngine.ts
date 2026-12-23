@@ -28,11 +28,12 @@ export interface PhysicsOptions {
   ghostChance: number; // 0..0.75 probability to phase through pegs
 }
 
-const WALL_RESTITUTION = 0.82;
-const PEG_RESTITUTION = 0.84;
-const BALL_RESTITUTION = 0.72;
-const MIN_PEG_BOUNCE_SPEED = 240;
-const MAX_BALL_SPEED = 1080;
+const WALL_RESTITUTION = 0.80;
+const PEG_RESTITUTION = 0.79;
+const BALL_RESTITUTION = 0.70;
+const DIVIDER_RESTITUTION = 0.36;
+const MIN_PEG_BOUNCE_SPEED = 278;
+const MAX_BALL_SPEED = 1160;
 
 export class PhysicsEngine {
   public step(
@@ -59,15 +60,39 @@ export class PhysicsEngine {
           }
         }
 
-        // Gravity + gentle air drag
+        // Weighted gravity + crisp minimal air drag
         b.vy += GRAVITY * subDt;
-        b.vx *= 1 - 0.04 * subDt;
-        b.vy *= 1 - 0.02 * subDt;
+        b.vx *= 1 - 0.018 * subDt;
+        b.vy *= 1 - 0.012 * subDt;
 
         // Singularity Magnet pulls balls smoothly toward center (x5 zone)
         if (options.magnetStrength > 0 && b.y > 240) {
           const dxCenter = BOARD_W * 0.5 - b.x;
           b.vx += dxCenter * options.magnetStrength * subDt;
+        }
+
+        // Subtle edge magnetism near bottom slots so balls funnel cleanly off dividers
+        if (b.y >= SLOT_TOP - 34 && b.y <= SLOT_TOP + 22 && b.vy > -80) {
+          const playableW = PLAY_RIGHT - PLAY_LEFT;
+          const slotIdx = Math.max(
+            0,
+            Math.min(
+              SLOT_COUNT - 1,
+              Math.floor(((b.x - PLAY_LEFT) / playableW) * SLOT_COUNT)
+            )
+          );
+          const nearestSlot = slots[slotIdx];
+          if (nearestSlot) {
+            const slotCenterX = nearestSlot.x + nearestSlot.width * 0.5;
+            const offsetFromCenter = slotCenterX - b.x;
+            // Stronger gentle pull when near the slot edge/divider, zero interference in the middle
+            const edgeFactor = Math.min(1, Math.abs(offsetFromCenter) / (nearestSlot.width * 0.5));
+            b.vx += offsetFromCenter * (5.2 + edgeFactor * 8.5) * subDt;
+            // Slight downward nudge if hovering slowly near the divider tops
+            if (Math.abs(b.vy) < 120 && edgeFactor > 0.65) {
+              b.vy += 320 * subDt;
+            }
+          }
         }
 
         // Clamp maximum velocity to keep tunneling impossible
@@ -87,12 +112,12 @@ export class PhysicsEngine {
         if (b.x - b.radius < PLAY_LEFT) {
           b.x = PLAY_LEFT + b.radius;
           b.vx = Math.abs(b.vx) * WALL_RESTITUTION;
-          if (b.vx < 45) b.vx = 45;
+          if (b.vx < 55) b.vx = 55;
           cb.onWallHit(b, PLAY_LEFT, b.y);
         } else if (b.x + b.radius > PLAY_RIGHT) {
           b.x = PLAY_RIGHT - b.radius;
           b.vx = -Math.abs(b.vx) * WALL_RESTITUTION;
-          if (b.vx > -45) b.vx = -45;
+          if (b.vx > -55) b.vx = -55;
           cb.onWallHit(b, PLAY_RIGHT, b.y);
         }
 
@@ -119,7 +144,7 @@ export class PhysicsEngine {
             if (vn < 0) {
               b.vx -= (1 + 0.85) * vn * nx;
               b.vy -= (1 + 0.85) * vn * ny;
-              if (b.vy < 120) b.vy = 160;
+              if (b.vy < 140) b.vy = 185;
               cb.onBossDirectHit(b, boss.x + nx * boss.radius, boss.y + ny * boss.radius);
             }
           }
@@ -154,13 +179,15 @@ export class PhysicsEngine {
               b.x += nx * (overlap + 0.25);
               b.y += ny * (overlap + 0.25);
 
-              // Reflect velocity with tiny organic micro-jitter so vertical stacks never lock symmetrically
+              // Reflect velocity with lively arcade restitution
               const vn = b.vx * nx + b.vy * ny;
               if (vn < 0) {
-                b.vx -= (1 + PEG_RESTITUTION) * vn * nx;
-                b.vy -= (1 + PEG_RESTITUTION) * vn * ny;
+                // Slightly crispier bounce on upper-hemisphere impacts for tactile pinball rhythm
+                const rest = ny < -0.25 ? PEG_RESTITUTION + 0.05 : PEG_RESTITUTION;
+                b.vx -= (1 + rest) * vn * nx;
+                b.vy -= (1 + rest) * vn * ny;
 
-                // Ensure lively arcade bounce speed
+                // Ensure energetic arcade bounce speed (never sluggish/dead)
                 const newSpeed = Math.hypot(b.vx, b.vy);
                 if (newSpeed < MIN_PEG_BOUNCE_SPEED) {
                   const boost = MIN_PEG_BOUNCE_SPEED / Math.max(1, newSpeed);
@@ -168,9 +195,9 @@ export class PhysicsEngine {
                   b.vy *= boost;
                 }
 
-                // Subtle lateral nudge if almost dead-vertical on top of peg
-                if (Math.abs(nx) < 0.08 && ny < -0.9) {
-                  b.vx += (Math.random() < 0.5 ? -1 : 1) * 58;
+                // Crisp lateral deflection if hitting dead-center top of a peg
+                if (Math.abs(nx) < 0.09 && ny < -0.88) {
+                  b.vx += (Math.random() < 0.5 ? -1 : 1) * 76;
                 }
               }
             }
@@ -181,7 +208,7 @@ export class PhysicsEngine {
           }
         }
 
-        // Bottom slot divider pins (smoothly funnel balls into collector bays)
+        // Bottom slot divider pins with anti-stall slide & edge funneling
         if (b.y + b.radius >= SLOT_TOP - DIVIDER_PIN_RADIUS - 2) {
           for (let d = 0; d < dividerXs.length; d++) {
             const pinX = dividerXs[d];
@@ -194,15 +221,20 @@ export class PhysicsEngine {
               const dist = Math.sqrt(distSq);
               const nx = dx / dist;
               const ny = dy / dist;
-              b.x = pinX + nx * (minDist + 0.2);
-              b.y = pinY + ny * (minDist + 0.2);
+              b.x = pinX + nx * (minDist + 0.35);
+              b.y = pinY + ny * (minDist + 0.35);
               const vn = b.vx * nx + b.vy * ny;
               if (vn < 0) {
-                b.vx -= (1 + 0.65) * vn * nx;
-                b.vy -= (1 + 0.65) * vn * ny;
+                b.vx -= (1 + DIVIDER_RESTITUTION) * vn * nx;
+                b.vy -= (1 + DIVIDER_RESTITUTION) * vn * ny;
               }
-              if (Math.abs(nx) < 0.15) {
-                b.vx += (b.x < pinX ? -1 : 1) * 75;
+              // Decisive slide off pin apex so a ball can never bounce repeatedly on a divider
+              const slideDir = Math.abs(dx) < 0.6 ? (b.vx >= 0 ? 1 : -1) : dx > 0 ? 1 : -1;
+              if (Math.abs(b.vx) < 110) {
+                b.vx = slideDir * 115;
+              }
+              if (b.vy < 0) {
+                b.vy *= 0.45;
               }
             }
           }

@@ -191,7 +191,12 @@ export function generatePegBoard(
       electricRate,
       corruptedRate
     );
-    const maxHp = type === 'corrupted' && wave >= 4 ? 2 : 1;
+    const maxHp =
+      type === 'normal'
+        ? 2
+        : type === 'corrupted' && wave >= 4
+          ? 2
+          : 1;
     return {
       id: nextPegId++,
       x: pt.x,
@@ -203,6 +208,9 @@ export function generatePegBoard(
       hitFlash: 0,
       pulsePhase: Math.random() * Math.PI * 2,
       scaleKick: 0,
+      springScale: 1,
+      springVel: 0,
+      lit: false,
       alive: true,
       spawnAnim: 0,
     };

@@ -1,10 +1,13 @@
 import {
+  AIM_CANCEL_Y,
   BOARD_H,
   BOARD_W,
   COLORS,
   DIVIDER_PIN_RADIUS,
   LAUNCHER_X,
   LAUNCHER_Y,
+  PEG_FIELD_BOTTOM,
+  PEG_FIELD_TOP,
   PLAY_BOTTOM,
   PLAY_LEFT,
   PLAY_RIGHT,
@@ -21,6 +24,7 @@ import type {
   GamePhase,
   Peg,
   TrajectoryResult,
+  Vec2,
 } from './types';
 
 export interface RenderState {
@@ -33,6 +37,9 @@ export interface RenderState {
   effects: EffectsEngine;
   aimAngle: number;
   isAiming: boolean;
+  isAimCancelled: boolean;
+  thumbMode: boolean;
+  thumbPointer: Vec2 | null;
   trajectory: TrajectoryResult | null;
   launcherRecoil: number;
   ballsReady: number;
@@ -59,6 +66,11 @@ export class Renderer {
     // 1. Pulsing cyber background grid
     this.drawBackgroundGrid(ctx, time, effects.gridPulse, effects.gridPulseColor, state.boss.accentColor);
 
+    // 1b. Giant translucent pulsing COMBO xN center-background watermark
+    if (state.turnCombo >= 2 && (state.phase === 'DROPPING' || state.phase === 'WAVE_CLEAR')) {
+      this.drawComboWatermark(ctx, state.turnCombo, effects.comboPulse, time);
+    }
+
     // 2. Arena walls & side rails
     this.drawArenaFrame(ctx, state.boss.accentColor, effects.gridPulse);
 
@@ -67,7 +79,7 @@ export class Renderer {
 
     // 4. Trajectory preview line (when aiming)
     if (state.phase === 'AIMING' && state.trajectory) {
-      this.drawTrajectory(ctx, state.trajectory, state.isAiming, time);
+      this.drawTrajectory(ctx, state.trajectory, state.isAiming, state.isAimCancelled, time);
     }
 
     // 5. Pegs
@@ -87,12 +99,13 @@ export class Renderer {
       time
     );
 
-    // 8. Additive glow layer: ball trails, lasers, lightning, shockwaves, particles
+    // 8. Additive glow layer: ball trails, lasers, lightning, peg pops, shockwaves, particles
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     this.drawBallTrails(ctx, state.balls);
     this.drawLasers(ctx, effects);
     this.drawLightning(ctx, effects);
+    this.drawPegPops(ctx, effects);
     this.drawShockwaves(ctx, effects);
     this.drawParticles(ctx, effects);
     ctx.restore();
@@ -100,15 +113,20 @@ export class Renderer {
     // 9. Crisp ball bodies on top of trails
     this.drawBalls(ctx, state.balls, time);
 
-    // 10. Live turn combo & damage watermark (subtle integrated arcade readout)
+    // 10. Ergonomic bottom-half thumb slider & cancel edge feedback (when dragging to aim)
+    if (state.phase === 'AIMING' && state.isAiming) {
+      this.drawThumbControls(ctx, state.isAimCancelled, state.thumbMode, state.thumbPointer, time);
+    }
+
+    // 11. Live turn wing gauges
     if (state.phase === 'DROPPING' && state.turnDamage > 0) {
       this.drawLiveTurnCounter(ctx, state.turnDamage, state.turnCombo);
     }
 
-    // 11. Floating damage numbers
+    // 12. Floating damage numbers
     this.drawFloatingNumbers(ctx, effects);
 
-    // 12. Subtle screen flash on mega hits / boss attack
+    // 13. Subtle screen flash on mega hits / boss attack
     if (effects.screenFlash > 0.005) {
       ctx.fillStyle = hexToRgba(effects.screenFlashColor, effects.screenFlash);
       ctx.fillRect(-20, -20, BOARD_W + 40, BOARD_H + 40);
@@ -167,6 +185,61 @@ export class Renderer {
         }
       }
     }
+  }
+
+  private drawComboWatermark(
+    ctx: CanvasRenderingContext2D,
+    combo: number,
+    comboPulse: number,
+    time: number
+  ): void {
+    const cx = BOARD_W * 0.5;
+    const cy = (PEG_FIELD_TOP + PEG_FIELD_BOTTOM) * 0.5;
+
+    const color =
+      combo >= 50
+        ? COLORS.gold
+        : combo >= 25
+          ? COLORS.magenta
+          : combo >= 10
+            ? COLORS.yellow
+            : COLORS.cyan;
+
+    const baseAlpha =
+      combo >= 50 ? 0.22 : combo >= 25 ? 0.17 : combo >= 10 ? 0.14 : 0.11;
+    const alpha = Math.min(0.32, baseAlpha + comboPulse * 0.12);
+    const breath = 1 + Math.sin(time * 6) * 0.015;
+    const scale = (1 + comboPulse * 0.18) * breath;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Subtle radial halo behind giant combo watermark at higher combos
+    if (combo >= 10) {
+      const halo = ctx.createRadialGradient(0, 0, 12, 0, 0, 155);
+      halo.addColorStop(0, hexToRgba(color, alpha * 0.5));
+      halo.addColorStop(1, 'rgba(7, 7, 13, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, 155, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.font = '800 18px "Orbitron", "JetBrains Mono", monospace';
+    ctx.fillStyle = hexToRgba(color, alpha * 0.85);
+    ctx.fillText('COMBO', 0, -48);
+
+    const numSize = combo >= 100 ? 78 : combo >= 25 ? 92 : 84;
+    ctx.font = `900 ${numSize}px "Orbitron", "JetBrains Mono", monospace`;
+    ctx.fillStyle = hexToRgba(color, alpha);
+    ctx.shadowColor = color;
+    ctx.shadowBlur = combo >= 25 ? 28 : 16;
+    ctx.fillText(`x${combo}`, 0, 12);
+
+    ctx.restore();
   }
 
   private drawArenaFrame(ctx: CanvasRenderingContext2D, accent: string, pulse: number): void {
@@ -478,29 +551,32 @@ export class Renderer {
     ctx: CanvasRenderingContext2D,
     trajectory: TrajectoryResult,
     isDragging: boolean,
+    isCancelled: boolean,
     time: number
   ): void {
     const { points, impactPoint } = trajectory;
     if (points.length < 2) return;
 
     ctx.save();
-    const baseAlpha = isDragging ? 0.92 : 0.45;
+    const baseAlpha = isCancelled ? 0.36 : isDragging ? 0.94 : 0.45;
+    const dotColor = isCancelled ? COLORS.red : COLORS.cyan;
 
     for (let i = 0; i < points.length; i++) {
+      if (isCancelled && i % 2 === 1) continue;
       const p = points[i];
       const t = i / points.length;
       const pulse = 0.75 + 0.25 * Math.sin(time * 10 - i * 0.45);
       const alpha = (1 - t * 0.78) * baseAlpha * pulse;
       const rad = (1 - t * 0.45) * (isDragging ? 3.2 : 2.3);
 
-      ctx.fillStyle = hexToRgba(COLORS.cyan, alpha);
+      ctx.fillStyle = hexToRgba(dotColor, alpha);
       ctx.beginPath();
       ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    if (impactPoint) {
-      ctx.strokeStyle = hexToRgba(COLORS.yellow, isDragging ? 0.9 : 0.4);
+    if (impactPoint && !isCancelled) {
+      ctx.strokeStyle = hexToRgba(COLORS.yellow, isDragging ? 0.92 : 0.4);
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.arc(impactPoint.x, impactPoint.y, 9 + Math.sin(time * 9) * 1.5, 0, Math.PI * 2);
@@ -516,7 +592,7 @@ export class Renderer {
       if (!peg.alive) continue;
 
       const appear = Math.min(1, peg.spawnAnim);
-      const scale = appear * (1 + peg.scaleKick * 0.35);
+      const scale = appear * peg.springScale;
       const r = peg.radius * scale;
       if (r <= 0.5) continue;
 
@@ -528,20 +604,20 @@ export class Renderer {
 
       switch (peg.type) {
         case 'normal': {
-          const col = flash ? '#ffffff' : COLORS.cyan;
-          ctx.fillStyle = hexToRgba(col, flash ? 0.95 : 0.16);
+          const col = flash ? '#ffffff' : peg.lit ? COLORS.yellow : COLORS.cyan;
+          ctx.fillStyle = hexToRgba(col, flash ? 0.95 : peg.lit ? 0.42 : 0.16);
           ctx.strokeStyle = col;
-          ctx.lineWidth = 2;
+          ctx.lineWidth = peg.lit ? 2.4 : 2;
           ctx.shadowColor = col;
-          ctx.shadowBlur = flash ? 18 : 8;
+          ctx.shadowBlur = flash ? 20 : peg.lit ? 15 : 8;
           ctx.beginPath();
           ctx.arc(0, 0, r, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
 
-          ctx.fillStyle = flash ? '#ffffff' : hexToRgba(COLORS.cyan, 0.85);
+          ctx.fillStyle = flash || peg.lit ? '#ffffff' : hexToRgba(COLORS.cyan, 0.85);
           ctx.beginPath();
-          ctx.arc(0, 0, r * 0.32, 0, Math.PI * 2);
+          ctx.arc(0, 0, r * (peg.lit ? 0.44 : 0.32), 0, Math.PI * 2);
           ctx.fill();
           break;
         }
@@ -879,6 +955,31 @@ export class Renderer {
     }
   }
 
+  private drawPegPops(ctx: CanvasRenderingContext2D, effects: EffectsEngine): void {
+    for (let i = 0; i < effects.pegPops.length; i++) {
+      const pop = effects.pegPops[i];
+      const progress = 1 - pop.life / pop.maxLife;
+      // Elastic squash-to-1.45 pop curve before vanishing
+      const scale =
+        progress < 0.35
+          ? 0.8 + (progress / 0.35) * 0.65
+          : 1.45 - ((progress - 0.35) / 0.65) * 0.55;
+      const alpha = Math.max(0, 1 - progress);
+      const r = pop.radius * scale;
+
+      ctx.strokeStyle = hexToRgba(pop.color, alpha * 0.9);
+      ctx.lineWidth = 2.6 * alpha;
+      ctx.beginPath();
+      ctx.arc(pop.x, pop.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = hexToRgba('#ffffff', alpha * 0.45);
+      ctx.beginPath();
+      ctx.arc(pop.x, pop.y, r * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
   private drawShockwaves(ctx: CanvasRenderingContext2D, effects: EffectsEngine): void {
     for (let i = 0; i < effects.shockwaves.length; i++) {
       const sw = effects.shockwaves[i];
@@ -889,6 +990,76 @@ export class Renderer {
       ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
       ctx.stroke();
     }
+  }
+
+  private drawThumbControls(
+    ctx: CanvasRenderingContext2D,
+    isCancelled: boolean,
+    thumbMode: boolean,
+    thumbPointer: Vec2 | null,
+    time: number
+  ): void {
+    ctx.save();
+
+    // Bottom extreme cancel strip feedback
+    const cancelTop = AIM_CANCEL_Y;
+    const cancelH = BOARD_H - cancelTop;
+    const pulse = 0.72 + 0.28 * Math.sin(time * 12);
+
+    const grad = ctx.createLinearGradient(0, cancelTop, 0, BOARD_H);
+    grad.addColorStop(0, hexToRgba(COLORS.red, isCancelled ? 0.28 : 0.04));
+    grad.addColorStop(1, hexToRgba(COLORS.red, isCancelled ? 0.56 : 0.14));
+    ctx.fillStyle = grad;
+    ctx.fillRect(PLAY_LEFT, cancelTop, PLAY_RIGHT - PLAY_LEFT, cancelH);
+
+    // Cancel hairline border
+    ctx.strokeStyle = hexToRgba(COLORS.red, isCancelled ? 0.95 * pulse : 0.34);
+    ctx.lineWidth = isCancelled ? 2 : 1;
+    ctx.setLineDash(isCancelled ? [] : [6, 6]);
+    ctx.beginPath();
+    ctx.moveTo(PLAY_LEFT + 6, cancelTop);
+    ctx.lineTo(PLAY_RIGHT - 6, cancelTop);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Crisp cancel label
+    ctx.font = '800 10px "Orbitron", "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = isCancelled ? '#ffffff' : hexToRgba(COLORS.red, 0.72);
+    ctx.fillText(
+      isCancelled ? '✕  SUELTA PARA CANCELAR  ✕' : 'DESLIZA AQUÍ PARA CANCELAR',
+      BOARD_W * 0.5,
+      cancelTop + cancelH * 0.52
+    );
+
+    // Subtle thumb-anchor ring when steering from lower half
+    if (thumbMode && thumbPointer && !isCancelled) {
+      const tx = Math.max(PLAY_LEFT + 18, Math.min(PLAY_RIGHT - 18, thumbPointer.x));
+      const ty = Math.min(cancelTop - 16, thumbPointer.y);
+
+      ctx.strokeStyle = hexToRgba(COLORS.cyan, 0.35);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(PLAY_LEFT + 28, ty);
+      ctx.lineTo(PLAY_RIGHT - 28, ty);
+      ctx.stroke();
+
+      ctx.fillStyle = hexToRgba(COLORS.cyan, 0.22);
+      ctx.strokeStyle = hexToRgba(COLORS.cyan, 0.85);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(tx, ty, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(tx, ty, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
   }
 
   private drawParticles(ctx: CanvasRenderingContext2D, effects: EffectsEngine): void {
