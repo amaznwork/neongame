@@ -11,10 +11,21 @@ import {
   PLAY_RIGHT,
   SLOT_COUNT,
 } from './constants';
-import type { BossShape, BossState, CollectorSlot, Peg, PegType } from './types';
+import type {
+  BossArchetype,
+  BossShape,
+  BossState,
+  CollectorSlot,
+  OrbitalShield,
+  Peg,
+  PegType,
+} from './types';
 
 interface BossBlueprint {
   name: string;
+  archetype: BossArchetype;
+  abilityLabel: string;
+  isElite: boolean;
   shape: BossShape;
   accent: string;
   secondary: string;
@@ -23,9 +34,13 @@ interface BossBlueprint {
   shieldRatio: number;
 }
 
+// 4 distinct boss archetypes rotating every 4 waves (Wave 4, 8, 12... = Élite 2-phase)
 const BOSS_BLUEPRINTS: BossBlueprint[] = [
   {
     name: 'HEXA-CENTINELA',
+    archetype: 'sentinel',
+    abilityLabel: '2 ESCUDOS ORBITALES (+50% CARGA)',
+    isElite: false,
     shape: 'hex',
     accent: COLORS.cyan,
     secondary: COLORS.magenta,
@@ -35,6 +50,9 @@ const BOSS_BLUEPRINTS: BossBlueprint[] = [
   },
   {
     name: 'PRISMA VOLTAICO',
+    archetype: 'prism',
+    abilityLabel: 'ELECTRIZA 3 CLAVIJAS · RANURAS MÓVILES',
+    isElite: false,
     shape: 'prism',
     accent: COLORS.violet,
     secondary: COLORS.cyan,
@@ -44,30 +62,27 @@ const BOSS_BLUEPRINTS: BossBlueprint[] = [
   },
   {
     name: 'OCTA-VÓRTICE',
+    archetype: 'vortex',
+    abilityLabel: 'VÓRTICE CORRUPTO · PURIFICA = -20% HP',
+    isElite: false,
     shape: 'octa',
     accent: COLORS.orange,
-    secondary: COLORS.yellow,
+    secondary: COLORS.red,
     patternLabel: 'EMBUDO GEMELO',
     turns: 3,
     shieldRatio: 0.28,
   },
   {
-    name: 'HIPER-ESTRELLA',
-    shape: 'star',
-    accent: COLORS.magenta,
-    secondary: COLORS.gold,
-    patternLabel: 'CASCADA CHEVRON',
-    turns: 2,
-    shieldRatio: 0.34,
-  },
-  {
-    name: 'SINGULARIDAD Ω',
+    name: 'NÚCLEO ABISAL',
+    archetype: 'abyssal',
+    abilityLabel: 'ÉLITE 2 FASES · <50% BOMBAS + ESCUDO',
+    isElite: true,
     shape: 'singularity',
     accent: COLORS.gold,
-    secondary: COLORS.red,
-    patternLabel: 'BÓVEDA RELOJ',
-    turns: 2,
-    shieldRatio: 0.4,
+    secondary: COLORS.magenta,
+    patternLabel: 'BÓVEDA ABISAL',
+    turns: 3,
+    shieldRatio: 0.34,
   },
 ];
 
@@ -77,21 +92,34 @@ export function createBossForWave(wave: number): BossState {
   const bp = BOSS_BLUEPRINTS[(wave - 1) % BOSS_BLUEPRINTS.length];
   const cycle = Math.floor((wave - 1) / BOSS_BLUEPRINTS.length);
 
-  // Tuned roguelike curve: wave 1 fast & punchy (~650 HP), scales exponentially for broken Balatro builds
-  const maxHp = Math.round(580 * Math.pow(1.62, wave - 1) + (wave - 1) * 180);
+  // Tuned roguelike curve: Elite bosses (every 4 waves) get +20% epic HP pool
+  const eliteMult = bp.isElite ? 1.2 : 1;
+  const maxHp = Math.round((580 * Math.pow(1.6, wave - 1) + (wave - 1) * 180) * eliteMult);
   const shieldRatio = Math.min(0.55, bp.shieldRatio + cycle * 0.08);
   const maxShield = shieldRatio > 0 ? Math.round(maxHp * shieldRatio) : 0;
   const turns = Math.max(2, bp.turns - (cycle >= 2 ? 1 : 0));
 
   const suffix = cycle > 0 ? ` MK.${cycle + 1}` : '';
 
+  const orbitalShields: OrbitalShield[] =
+    bp.archetype === 'sentinel'
+      ? [
+          { angle: 0, orbitRadius: BOSS_RADIUS + 16, radius: 11, hitFlash: 0 },
+          { angle: Math.PI, orbitRadius: BOSS_RADIUS + 16, radius: 11, hitFlash: 0 },
+        ]
+      : [];
+
   return {
     wave,
     name: `${bp.name}${suffix}`,
+    archetype: bp.archetype,
+    abilityLabel: bp.abilityLabel,
+    isElite: bp.isElite,
+    phase2Triggered: false,
     shape: bp.shape,
     x: BOSS_X,
     y: BOSS_Y,
-    radius: BOSS_RADIUS,
+    radius: bp.isElite ? BOSS_RADIUS + 3 : BOSS_RADIUS,
     hp: maxHp,
     maxHp,
     shield: maxShield,
@@ -106,16 +134,32 @@ export function createBossForWave(wave: number): BossState {
     scaleKick: 0,
     enraged: false,
     patternLabel: bp.patternLabel,
+    orbitalShields,
+    slotShiftTimer: 2.0,
   };
 }
 
-export function createSlotsForWave(wave: number, boostedX2Stacks: number): CollectorSlot[] {
+export function getSlotColor(kind: 'mult' | 'rebound', mult: number, isOverdrive = false): string {
+  if (kind === 'rebound') {
+    return isOverdrive ? COLORS.gold : COLORS.green;
+  }
+  if (mult >= 10) return COLORS.gold;
+  if (mult >= 5) return isOverdrive ? COLORS.magenta : COLORS.gold;
+  if (mult >= 3) return COLORS.magenta;
+  if (mult === 2) return COLORS.cyan;
+  return '#5c7299';
+}
+
+export function createSlotsForWave(
+  wave: number,
+  boostedX2Stacks: number,
+  overdriveActive = false
+): CollectorSlot[] {
   const playableW = PLAY_RIGHT - PLAY_LEFT;
   const slotW = playableW / SLOT_COUNT;
   const x2Val = 2 + boostedX2Stacks;
   const x5Val = 5 + boostedX2Stacks;
 
-  // Base 5 slots from spec: x1, x2, x5, REBOTE, x2 — subtly rotated on later waves for variety
   const baseOrder: Array<{ kind: 'mult' | 'rebound'; mult: number }> = [
     { kind: 'mult', mult: 1 },
     { kind: 'mult', mult: x2Val },
@@ -124,62 +168,103 @@ export function createSlotsForWave(wave: number, boostedX2Stacks: number): Colle
     { kind: 'mult', mult: x2Val },
   ];
 
-  // Wave 1 uses exact iconic order; later waves gently shift to keep aiming fresh
   const shift = wave === 1 ? 0 : (wave - 1) % SLOT_COUNT;
   const arranged = baseOrder.map((_, idx) => baseOrder[(idx + shift) % SLOT_COUNT]);
 
-  return arranged.map((entry, index) => {
+  const slots: CollectorSlot[] = arranged.map((entry, index) => {
     const x = PLAY_LEFT + index * slotW;
-    if (entry.kind === 'rebound') {
-      return {
-        index,
-        x,
-        width: slotW,
-        kind: 'rebound',
-        multiplier: 1,
-        label: 'REBOTE',
-        color: COLORS.green,
-        flash: 0,
-        compress: 0,
-      };
-    }
-
-    const color =
-      entry.mult >= 5
-        ? COLORS.gold
-        : entry.mult >= 3
-          ? COLORS.magenta
-          : entry.mult === 2
-            ? COLORS.cyan
-            : '#5c7299';
-
     return {
       index,
       x,
       width: slotW,
-      kind: 'mult',
+      kind: entry.kind,
+      baseMultiplier: entry.mult,
       multiplier: entry.mult,
-      label: `x${entry.mult}`,
-      color,
+      label: entry.kind === 'rebound' ? 'REBOTE' : `x${entry.mult}`,
+      color: getSlotColor(entry.kind, entry.mult, false),
       flash: 0,
       compress: 0,
     };
   });
+
+  if (overdriveActive) {
+    applyOverdriveToSlots(slots, true);
+  }
+  return slots;
+}
+
+/**
+ * Overdrive upgrades all collector slots by one tier: x1->x2, x2->x5, x5->x10!
+ */
+export function applyOverdriveToSlots(slots: CollectorSlot[], overdriveActive: boolean): void {
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    if (slot.kind === 'rebound') {
+      slot.multiplier = 1;
+      slot.label = 'REBOTE';
+      slot.color = getSlotColor('rebound', 1, overdriveActive);
+      slot.flash = overdriveActive ? 1 : 0.4;
+      continue;
+    }
+
+    if (overdriveActive) {
+      let upgraded: number;
+      if (slot.baseMultiplier <= 1) {
+        upgraded = 2;
+      } else if (slot.baseMultiplier < 5) {
+        upgraded = 5 + (slot.baseMultiplier - 2);
+      } else {
+        upgraded = slot.baseMultiplier * 2;
+      }
+      slot.multiplier = upgraded;
+      slot.label = `x${upgraded}`;
+      slot.color = getSlotColor('mult', upgraded, true);
+      slot.flash = 1;
+    } else {
+      slot.multiplier = slot.baseMultiplier;
+      slot.label = `x${slot.baseMultiplier}`;
+      slot.color = getSlotColor('mult', slot.baseMultiplier, false);
+      slot.flash = 0.35;
+    }
+  }
+}
+
+/**
+ * Shifts all 5 slots 1 position to the right (Prisma Voltaico mechanic).
+ */
+export function shiftSlotsRight(slots: CollectorSlot[]): void {
+  if (slots.length < 2) return;
+  const last = slots.pop()!;
+  slots.unshift(last);
+
+  const playableW = PLAY_RIGHT - PLAY_LEFT;
+  const slotW = playableW / slots.length;
+  for (let i = 0; i < slots.length; i++) {
+    slots[i].index = i;
+    slots[i].x = PLAY_LEFT + i * slotW;
+    slots[i].width = slotW;
+    slots[i].flash = Math.max(slots[i].flash, 0.55);
+  }
 }
 
 export function generatePegBoard(
   wave: number,
-  specialChanceBonus: number
+  specialChanceBonus: number,
+  archetype?: BossArchetype
 ): Peg[] {
   const layoutIndex = (wave - 1) % 6;
   const coords = generateLayoutPoints(layoutIndex);
 
-  // Determine peg type probabilities
   const bonus = Math.min(0.35, specialChanceBonus);
   const bombRate = 0.085 + bonus * 0.28;
   const dividerRate = 0.08 + bonus * 0.28;
   const electricRate = 0.095 + bonus * 0.34;
-  const corruptedRate = wave === 1 ? 0.045 : Math.min(0.16, 0.065 + (wave - 1) * 0.015);
+  const corruptedRate =
+    archetype === 'vortex'
+      ? 0.14
+      : wave === 1
+        ? 0.045
+        : Math.min(0.16, 0.065 + (wave - 1) * 0.015);
 
   const pegs: Peg[] = coords.map((pt, idx) => {
     const type = rollPegType(
@@ -191,45 +276,75 @@ export function generatePegBoard(
       electricRate,
       corruptedRate
     );
-    const maxHp =
-      type === 'normal'
+    return createPeg(pt.x, pt.y, type, wave);
+  });
+
+  // Guarantee tactical variety on every wave
+  ensureMinimumType(pegs, 'divider', 2, (p) => p.y < 510, wave);
+  ensureMinimumType(pegs, 'bomb', 2, (p) => p.y > 310 && p.y < 610, wave);
+  ensureMinimumType(pegs, 'electric', 2, () => true, wave);
+
+  const minCorrupted =
+    archetype === 'vortex'
+      ? 3
+      : wave === 1
+        ? 1
+        : Math.min(4, 1 + Math.floor(wave / 2));
+  ensureMinimumType(pegs, 'corrupted', minCorrupted, (p) => p.y > 300, wave);
+
+  return pegs;
+}
+
+/**
+ * Núcleo Abisal Phase 2 (<50% HP): explosive board filled with Bombs and 3-charge x2 Portals!
+ */
+export function generateAbyssalPhase2Board(wave: number): Peg[] {
+  const layoutIndex = (wave + 1) % 6;
+  const coords = generateLayoutPoints(layoutIndex);
+
+  return coords.map((pt) => {
+    const r = Math.random();
+    const type: PegType =
+      r < 0.44 ? 'bomb' : r < 0.80 ? 'divider' : 'electric';
+    return createPeg(pt.x, pt.y, type, wave);
+  });
+}
+
+function createPeg(x: number, y: number, type: PegType, wave: number): Peg {
+  const maxHp =
+    type === 'divider'
+      ? 3
+      : type === 'normal'
         ? 2
         : type === 'corrupted' && wave >= 4
           ? 2
           : 1;
-    return {
-      id: nextPegId++,
-      x: pt.x,
-      y: pt.y,
-      radius: type === 'divider' ? PEG_RADIUS + 1.2 : PEG_RADIUS,
-      type,
-      hp: maxHp,
-      maxHp,
-      hitFlash: 0,
-      pulsePhase: Math.random() * Math.PI * 2,
-      scaleKick: 0,
-      springScale: 1,
-      springVel: 0,
-      lit: false,
-      alive: true,
-      spawnAnim: 0,
-    };
-  });
 
-  // Guarantee at least 2 dividers, 2 bombs, 2 electric pegs and 1 corrupted peg so every board shines!
-  ensureMinimumType(pegs, 'divider', 2, (p) => p.y < 490);
-  ensureMinimumType(pegs, 'bomb', 2, (p) => p.y > 310 && p.y < 610);
-  ensureMinimumType(pegs, 'electric', 2, () => true);
-  ensureMinimumType(pegs, 'corrupted', wave === 1 ? 1 : Math.min(4, 1 + Math.floor(wave / 2)), (p) => p.y > 300);
-
-  return pegs;
+  return {
+    id: nextPegId++,
+    x,
+    y,
+    radius: type === 'divider' ? PEG_RADIUS + 1.4 : PEG_RADIUS,
+    type,
+    hp: maxHp,
+    maxHp,
+    hitFlash: 0,
+    pulsePhase: Math.random() * Math.PI * 2,
+    scaleKick: 0,
+    springScale: 1,
+    springVel: 0,
+    lit: false,
+    alive: true,
+    spawnAnim: 0,
+  };
 }
 
 function ensureMinimumType(
   pegs: Peg[],
   targetType: PegType,
   minCount: number,
-  predicate: (p: Peg) => boolean
+  predicate: (p: Peg) => boolean,
+  wave: number
 ): void {
   let current = pegs.filter((p) => p.type === targetType).length;
   if (current >= minCount) return;
@@ -238,9 +353,15 @@ function ensureMinimumType(
   for (const peg of candidates) {
     if (current >= minCount) break;
     peg.type = targetType;
-    if (targetType === 'divider') {
-      peg.radius = PEG_RADIUS + 1.2;
-    }
+    const maxHp =
+      targetType === 'divider'
+        ? 3
+        : targetType === 'corrupted' && wave >= 4
+          ? 2
+          : 1;
+    peg.hp = maxHp;
+    peg.maxHp = maxHp;
+    peg.radius = targetType === 'divider' ? PEG_RADIUS + 1.4 : PEG_RADIUS;
     current++;
   }
 }
@@ -254,8 +375,7 @@ function rollPegType(
   electricRate: number,
   corruptedRate: number
 ): PegType {
-  // Keep top entry slightly generous with dividers so early splits feel epic
-  const topBias = y < 370 ? 1.35 : 0.85;
+  const topBias = y < 380 ? 1.35 : 0.85;
   const r = Math.random();
   let acc = 0;
 
@@ -268,7 +388,6 @@ function rollPegType(
   acc += electricRate;
   if (r < acc) return 'electric';
 
-  // Don't place corrupted pegs on the very first 2 top center pegs
   if (idx > 2 && idx < total - 1) {
     acc += corruptedRate;
     if (r < acc) return 'corrupted';
@@ -286,7 +405,6 @@ function generateLayoutPoints(layoutIndex: number): Array<{ x: number; y: number
 
   switch (layoutIndex) {
     case 0: {
-      // Diamond Lattice (classic Pachinko precision)
       const rows = 8;
       const rowStep = (PEG_FIELD_BOTTOM - PEG_FIELD_TOP) / (rows - 1);
       for (let r = 0; r < rows; r++) {
@@ -302,7 +420,6 @@ function generateLayoutPoints(layoutIndex: number): Array<{ x: number; y: number
       break;
     }
     case 1: {
-      // Orbital Rings around dual geometric cores
       const centerY = (PEG_FIELD_TOP + PEG_FIELD_BOTTOM) * 0.5;
       pts.push({ x: cx, y: centerY });
       const rings = [
@@ -323,7 +440,6 @@ function generateLayoutPoints(layoutIndex: number): Array<{ x: number; y: number
       break;
     }
     case 2: {
-      // Twin Funnel / V-Cascade
       const rows = 9;
       const rowStep = (PEG_FIELD_BOTTOM - PEG_FIELD_TOP) / (rows - 1);
       for (let r = 0; r < rows; r++) {
@@ -341,7 +457,6 @@ function generateLayoutPoints(layoutIndex: number): Array<{ x: number; y: number
       break;
     }
     case 3: {
-      // Chevron Matrix (angled deflectors)
       const rows = 8;
       const rowStep = (PEG_FIELD_BOTTOM - PEG_FIELD_TOP) / (rows - 1);
       for (let r = 0; r < rows; r++) {
@@ -359,12 +474,11 @@ function generateLayoutPoints(layoutIndex: number): Array<{ x: number; y: number
       break;
     }
     case 4: {
-      // Hourglass Vault
       const rows = 9;
       const rowStep = (PEG_FIELD_BOTTOM - PEG_FIELD_TOP) / (rows - 1);
       for (let r = 0; r < rows; r++) {
         const y = PEG_FIELD_TOP + r * rowStep;
-        const distMid = Math.abs(r - 4) / 4; // 1 at top/bottom, 0 at center
+        const distMid = Math.abs(r - 4) / 4;
         const cols = distMid < 0.3 ? 4 : distMid < 0.65 ? 5 : 6;
         const pad = (1 - distMid) * 52;
         for (let c = 0; c < cols; c++) {
@@ -376,14 +490,12 @@ function generateLayoutPoints(layoutIndex: number): Array<{ x: number; y: number
       break;
     }
     default: {
-      // Fortress Grid with central killbox
       const rows = 8;
       const rowStep = (PEG_FIELD_BOTTOM - PEG_FIELD_TOP) / (rows - 1);
       for (let r = 0; r < rows; r++) {
         const y = PEG_FIELD_TOP + r * rowStep;
         const cols = r % 2 === 0 ? 7 : 6;
         for (let c = 0; c < cols; c++) {
-          // Open a dramatic pocket right in the middle
           if ((r === 3 || r === 4) && Math.abs(c - (cols - 1) / 2) < 0.8) {
             continue;
           }
@@ -396,7 +508,6 @@ function generateLayoutPoints(layoutIndex: number): Array<{ x: number; y: number
     }
   }
 
-  // Deduplicate / enforce comfortable minimum spacing so balls always flow smoothly
   const filtered: Array<{ x: number; y: number }> = [];
   const minDistSq = 43 * 43;
   for (const p of pts) {

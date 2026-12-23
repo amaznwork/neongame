@@ -41,7 +41,7 @@ export default function App() {
 
         {hud.bannerText && hud.phase !== 'TITLE' && (
           <div
-            className="phase-banner"
+            className={`phase-banner ${hud.bannerFading ? 'phase-banner--fading' : ''}`}
             style={{
               borderColor: `${hud.bannerColor}88`,
               color: hud.bannerColor,
@@ -52,7 +52,7 @@ export default function App() {
           </div>
         )}
 
-        {hud.phase === 'AIMING' && (
+        {hud.phase === 'AIMING' && !hud.hasFiredFirstShot && !hud.bannerText && (
           <div className="aim-prompt" aria-hidden="true">
             DESLIZA ABAJO · SUELTA PARA DISPARAR
           </div>

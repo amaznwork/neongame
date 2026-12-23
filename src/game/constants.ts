@@ -10,13 +10,13 @@ export const PLAY_BOTTOM = BOARD_H - 12;
 
 // Vertical layout bands
 export const BOSS_X = BOARD_W / 2;
-export const BOSS_Y = 138;
-export const BOSS_RADIUS = 38;
+export const BOSS_Y = 148;
+export const BOSS_RADIUS = 34;
 
 export const LAUNCHER_X = BOARD_W / 2;
-export const LAUNCHER_Y = 208;
+export const LAUNCHER_Y = 212;
 
-export const PEG_FIELD_TOP = 262;
+export const PEG_FIELD_TOP = 266;
 export const PEG_FIELD_BOTTOM = 674;
 
 export const SLOT_TOP = 708;

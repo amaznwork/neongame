@@ -152,6 +152,28 @@ body,
   box-shadow: 0 0 12px rgba(255, 215, 0, 0.35);
 }
 
+.shard-run-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgba(0, 245, 255, 0.12);
+  border: 1px solid rgba(0, 245, 255, 0.38);
+  color: #8bf9ff;
+  font-variant-numeric: tabular-nums;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.shard-run-chip--pulse {
+  transform: scale(1.18);
+  background: rgba(0, 245, 255, 0.28);
+  box-shadow: 0 0 14px rgba(0, 245, 255, 0.65);
+  color: #ffffff;
+}
+
 .hud-btn {
   appearance: none;
   border: 1px solid rgba(0, 245, 255, 0.3);
@@ -202,7 +224,7 @@ body,
   border-color: rgba(255, 42, 133, 0.45);
 }
 
-/* Active Relic Strip */
+/* Active Relic Strip (Top-Right) */
 .relic-strip-wrap {
   position: absolute;
   top: 46px;
@@ -212,7 +234,7 @@ body,
   flex-direction: column;
   align-items: flex-end;
   pointer-events: none;
-  z-index: 12;
+  z-index: 16;
 }
 
 .relic-strip {
@@ -220,7 +242,7 @@ body,
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 4px;
-  max-width: 100%;
+  max-width: 92px;
   pointer-events: auto;
 }
 
@@ -236,6 +258,12 @@ body,
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.relic-pip--flash {
+  transform: scale(1.22);
+  background: rgba(22, 28, 48, 0.96);
 }
 
 .relic-pip-count {
@@ -251,42 +279,107 @@ body,
   border: 1px solid rgba(255, 255, 255, 0.35);
 }
 
-.relic-tooltip {
-  position: absolute;
-  top: 32px;
-  right: 0;
-  max-width: 240px;
-  padding: 8px 10px;
-  border-radius: 8px;
+.relic-drawer {
+  margin-top: 6px;
+  width: min(268px, 86vw);
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 9px 10px;
+  border-radius: 10px;
   background: rgba(8, 10, 20, 0.96);
-  border: 1px solid var(--cyan);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 11px;
-  line-height: 1.35;
+  border: 1px solid rgba(0, 245, 255, 0.45);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.82);
   pointer-events: auto;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.75);
 }
 
-/* Phase Banner & Aim Hint */
+.relic-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-display);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--cyan);
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.relic-drawer-close {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.relic-drawer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.relic-drawer-item {
+  display: grid;
+  grid-template-columns: 24px 1fr;
+  gap: 7px;
+  align-items: start;
+  padding: 4px;
+  border-radius: 6px;
+  transition: background 0.14s ease;
+}
+
+.relic-drawer-item--flash {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.relic-drawer-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(5, 7, 14, 0.85);
+  display: grid;
+  place-items: center;
+}
+
+.relic-drawer-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 9.5px;
+  line-height: 1.3;
+  color: var(--muted);
+}
+
+.relic-drawer-text strong {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+/* Phase Banner (instant 150ms fade on touch) & Safe Upper Aim Hint */
 .phase-banner {
   position: absolute;
-  top: 29%;
+  top: 29.5%;
   left: 50%;
   transform: translateX(-50%);
   padding: 6px 14px;
   border-radius: 999px;
-  background: rgba(7, 7, 13, 0.86);
+  background: rgba(7, 7, 13, 0.88);
   border: 1px solid var(--cyan);
   font-family: var(--font-display);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.09em;
   white-space: nowrap;
   pointer-events: none;
   z-index: 14;
-  animation: bannerPop 0.22s ease-out;
+  opacity: 1;
+  transition: opacity 150ms ease-out, transform 150ms ease-out;
+  animation: bannerPop 0.2s ease-out;
+}
+
+.phase-banner--fading {
+  opacity: 0;
+  transform: translate(-50%, -6px) scale(0.95);
 }
 
 @keyframes bannerPop {
@@ -302,15 +395,20 @@ body,
 
 .aim-prompt {
   position: absolute;
-  bottom: 11.8%;
+  top: 29.6%;
   left: 50%;
   transform: translateX(-50%);
   white-space: nowrap;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(7, 7, 13, 0.72);
+  border: 1px solid rgba(0, 245, 255, 0.24);
   font-size: 8.5px;
   font-weight: 700;
   letter-spacing: 0.14em;
-  color: rgba(0, 245, 255, 0.6);
+  color: rgba(0, 245, 255, 0.78);
   pointer-events: none;
+  z-index: 13;
   animation: softPulse 1.8s ease-in-out infinite;
 }
 

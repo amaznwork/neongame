@@ -138,7 +138,12 @@ export class SynthAudio {
     return buffer;
   }
 
-  public playPegHit(comboStep: number, isCrit = false, isSupernova = false): void {
+  public playPegHit(
+    comboStep: number,
+    isCrit = false,
+    isSupernova = false,
+    isOverdrive = false
+  ): void {
     const bus = this.getBus();
     if (!bus) return;
     const { ctx, pegOut, now } = bus;
@@ -155,13 +160,15 @@ export class SynthAudio {
       comboStep < scaleLen
         ? Math.max(0, comboStep)
         : 5 + ((comboStep - scaleLen) % (scaleLen - 5));
-    const freq = C_MINOR_PENTATONIC_HZ[idx];
+    const baseFreq = C_MINOR_PENTATONIC_HZ[idx];
+    // Overdrive shifts melody up +1 crystalline octave (safely capped <= 4186 Hz)
+    const freq = isOverdrive ? Math.min(4186, baseFreq * 2.0) : baseFreq;
 
     // Automatic polyphony gain compensation: crystal clear at 1 voice, velvety waterfall at 14 voices
     const densityAtten = 1 / Math.sqrt(Math.max(1, this.activePegVoices + 1));
-    const basePeak = isSupernova ? 0.17 : isCrit ? 0.15 : 0.125;
+    const basePeak = isOverdrive ? 0.14 : isSupernova ? 0.17 : isCrit ? 0.15 : 0.125;
     const peak = basePeak * densityAtten;
-    const dur = isCrit || isSupernova ? 0.22 : 0.155;
+    const dur = isOverdrive || isCrit || isSupernova ? 0.22 : 0.155;
 
     const osc1 = ctx.createOscillator();
     const osc2 = ctx.createOscillator();
@@ -173,15 +180,21 @@ export class SynthAudio {
     osc2.type = 'sine';
 
     osc1.frequency.setValueAtTime(freq, now);
-    osc2.frequency.setValueAtTime(freq * 2.0, now);
+    osc2.frequency.setValueAtTime(
+      Math.min(5200, freq * (isOverdrive ? 1.5 : 2.0)),
+      now
+    );
 
     gain.gain.setValueAtTime(0.0001, now);
     gain.gain.linearRampToValueAtTime(peak, now + 0.005);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
     overtoneGain.gain.setValueAtTime(0.0001, now);
-    overtoneGain.gain.linearRampToValueAtTime(peak * (isSupernova ? 0.48 : 0.32), now + 0.004);
-    overtoneGain.gain.exponentialRampToValueAtTime(0.0001, now + dur * 0.6);
+    overtoneGain.gain.linearRampToValueAtTime(
+      peak * (isOverdrive ? 0.56 : isSupernova ? 0.48 : 0.32),
+      now + 0.004
+    );
+    overtoneGain.gain.exponentialRampToValueAtTime(0.0001, now + dur * 0.65);
 
     osc1.connect(gain);
     osc2.connect(overtoneGain);
@@ -555,6 +568,101 @@ export class SynthAudio {
       osc.start(t);
       osc.stop(t + 0.34);
     });
+  }
+
+  public playOverdriveActivate(): void {
+    const bus = this.getBus();
+    if (!bus) return;
+    const { ctx, pegOut, now } = bus;
+
+    // Euphoric ascending Cm9 overdrive surge (+1 octave peak)
+    const notes = [523.25, 622.25, 783.99, 932.33, 1046.5, 1567.98];
+    notes.forEach((hz, i) => {
+      const t = now + i * 0.042;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = i >= 4 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(hz, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.12, t + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+      osc.connect(gain);
+      gain.connect(pegOut);
+      osc.start(t);
+      osc.stop(t + 0.38);
+    });
+  }
+
+  public playShieldBoost(): void {
+    const bus = this.getBus();
+    if (!bus) return;
+    const { ctx, pegOut, now } = bus;
+
+    const osc = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc2.type = 'sine';
+    osc.frequency.setValueAtTime(622.25, now);
+    osc.frequency.exponentialRampToValueAtTime(1244.51, now + 0.09);
+    osc2.frequency.setValueAtTime(932.33, now);
+    osc2.frequency.exponentialRampToValueAtTime(1864.66, now + 0.09);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+
+    osc.connect(gain);
+    osc2.connect(gain);
+    gain.connect(pegOut);
+    osc.start(now);
+    osc2.start(now);
+    osc.stop(now + 0.19);
+    osc2.stop(now + 0.19);
+  }
+
+  public playSlotShift(): void {
+    const bus = this.getBus();
+    if (!bus) return;
+    const { ctx, pegOut, now } = bus;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(349.23, now);
+    osc.frequency.exponentialRampToValueAtTime(523.25, now + 0.055);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.065, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+    osc.connect(gain);
+    gain.connect(pegOut);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
+  public playPhase2Alert(): void {
+    const bus = this.getBus();
+    if (!bus) return;
+    const { ctx, out, now } = bus;
+
+    for (let i = 0; i < 3; i++) {
+      const t = now + i * 0.085;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(261.63 + i * 95, t);
+      osc.frequency.exponentialRampToValueAtTime(98, t + 0.18);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1100;
+      gain.gain.setValueAtTime(0.18, t);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+      osc.connect(lp);
+      lp.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.22);
+    }
   }
 
   public playUiClick(accent = false): void {

@@ -1,9 +1,12 @@
 import { haptics } from '../audio/Haptics';
 import { synthAudio } from '../audio/SynthAudio';
 import {
+  applyOverdriveToSlots,
   createBossForWave,
   createSlotsForWave,
+  generateAbyssalPhase2Board,
   generatePegBoard,
+  shiftSlotsRight,
 } from './BoardGenerator';
 import {
   AIM_CANCEL_Y,
@@ -53,6 +56,15 @@ import type {
 
 export type HudListener = (snapshot: HudSnapshot) => void;
 
+interface PendingDetonation {
+  pegId: number;
+  delay: number;
+  chainDepth: number;
+  ballDamage: number;
+  sourceX: number;
+  sourceY: number;
+}
+
 let nextBallId = 1;
 
 export class GameController {
@@ -84,9 +96,19 @@ export class GameController {
   private balls: Ball[] = [];
 
   private ownedRelics = new Map<RelicId, number>();
+  private relicFlashUntil = new Map<RelicId, number>();
   private relicDraft: RelicDef[] = [];
 
+  // Domino Chain Reaction Queue (60ms beat +20% per chain)
+  private pendingDetonations: PendingDetonation[] = [];
+
+  // Overdrive State (25 bounces -> 100%, lasts 1 full turn)
+  private overdriveCharge = 0;
+  private overdriveActive = false;
+  private overdriveStartedDuringDrop = false;
+
   // Turn & Launch State
+  private hasFiredFirstShot = false;
   private aimAngle = Math.PI * 0.5;
   private isDragging = false;
   private isAimCancelled = false;
@@ -105,14 +127,28 @@ export class GameController {
   private totalDamageRun = 0;
   private energyPenalty = 0;
 
+  // Boss-specific turn trackers
+  private vortexHadCorruptedThisTurn = false;
+  private vortexPurgeTriggeredThisTurn = false;
+
+  // In-run Shards counter
+  private runShardsEarned = 0;
+  private shardCounterPulse = 0;
+
   private speedMultiplier: 1 | 2 | 3 = 1;
   private waveClearDelay = 0;
   private runSummary: RunSummary | null = null;
   private bannerText: string | null = null;
   private bannerColor: string = COLORS.cyan;
   private bannerTimer = 0;
+  private bannerFading = false;
 
   constructor() {
+    this.effects.setShardArriveCallback(() => {
+      this.shardCounterPulse = 1;
+      synthAudio.playUiClick(true);
+      this.emitHud();
+    });
     this.setupPreviewBoard();
   }
 
@@ -195,7 +231,9 @@ export class GameController {
     synthAudio.playUiClick(true);
 
     this.ownedRelics.clear();
+    this.relicFlashUntil.clear();
     this.relicDraft = [];
+    this.pendingDetonations = [];
     this.runSummary = null;
     this.wave = 1;
     this.maxHp = 3 + this.save.upgrades.maxHp;
@@ -206,6 +244,12 @@ export class GameController {
     this.bestTurnDamageRun = 0;
     this.totalDamageRun = 0;
     this.energyPenalty = 0;
+    this.hasFiredFirstShot = false;
+    this.overdriveCharge = 0;
+    this.overdriveActive = false;
+    this.overdriveStartedDuringDrop = false;
+    this.runShardsEarned = 0;
+    this.shardCounterPulse = 0;
     this.speedMultiplier = 1;
     this.balls = [];
     this.launchQueue = 0;
@@ -213,7 +257,7 @@ export class GameController {
 
     this.setupWave(1);
     this.phase = 'AIMING';
-    this.showBanner('OLEADA 1 · APUNTA Y SUELTA', COLORS.cyan, 1.6);
+    this.showBanner('OLEADA 1 · HEXA-CENTINELA', COLORS.cyan, 1.8);
     this.emitHud();
   }
 
@@ -222,6 +266,9 @@ export class GameController {
     this.phase = 'TITLE';
     this.balls = [];
     this.launchQueue = 0;
+    this.pendingDetonations = [];
+    this.overdriveActive = false;
+    this.overdriveCharge = 0;
     this.setupPreviewBoard();
     this.emitHud();
   }
@@ -258,6 +305,7 @@ export class GameController {
 
     const prev = this.ownedRelics.get(id) ?? 0;
     this.ownedRelics.set(id, prev + 1);
+    this.pulseRelic(id);
 
     const def = RELIC_BY_ID[id];
     if (id === 'boss_aegis') {
@@ -267,7 +315,7 @@ export class GameController {
     this.wave += 1;
     this.setupWave(this.wave);
     this.phase = 'AIMING';
-    this.showBanner(`OLEADA ${this.wave} · ${def.name}`, def.accent, 1.8);
+    this.showBanner(`OLEADA ${this.wave} · ${def.name}`, def.accent, 1.9);
     this.emitHud();
   }
 
@@ -275,8 +323,8 @@ export class GameController {
 
   private setupPreviewBoard(): void {
     this.boss = createBossForWave(1);
-    this.slots = createSlotsForWave(1, 0);
-    this.pegs = generatePegBoard(1, this.save.upgrades.specialChance * 0.07);
+    this.slots = createSlotsForWave(1, 0, false);
+    this.pegs = generatePegBoard(1, this.save.upgrades.specialChance * 0.07, this.boss.archetype);
     for (const p of this.pegs) {
       p.spawnAnim = 1;
     }
@@ -284,14 +332,34 @@ export class GameController {
 
   private setupWave(wave: number): void {
     this.boss = createBossForWave(wave);
-    this.slots = createSlotsForWave(wave, this.getRelicCount('boosted_x2'));
-    this.pegs = generatePegBoard(wave, this.save.upgrades.specialChance * 0.07);
+    this.slots = createSlotsForWave(
+      wave,
+      this.getRelicCount('boosted_x2'),
+      this.overdriveActive
+    );
+    this.pegs = generatePegBoard(
+      wave,
+      this.save.upgrades.specialChance * 0.07,
+      this.boss.archetype
+    );
     this.balls = [];
     this.launchQueue = 0;
+    this.pendingDetonations = [];
     this.turnCombo = 0;
     this.turnDamage = 0;
     this.energyPenalty = 0;
     this.aimAngle = Math.PI * 0.5;
+    this.boss.slotShiftTimer = 2.0;
+
+    // Prisma Voltaico immediately electrifies 3 random normal pegs on entry
+    if (this.boss.archetype === 'prism') {
+      this.electrifyRandomPegs(3);
+    }
+  }
+
+  private pulseRelic(id: RelicId): void {
+    if (!this.ownedRelics.has(id)) return;
+    this.relicFlashUntil.set(id, performance.now() + 420);
   }
 
   private getRelicCount(id: RelicId): number {
@@ -324,10 +392,122 @@ export class GameController {
     return 1 + resonanceBonus;
   }
 
-  private showBanner(text: string, color: string, duration = 1.5): void {
+  private showBanner(text: string, color: string, duration = 1.6): void {
     this.bannerText = text;
     this.bannerColor = color;
     this.bannerTimer = duration;
+    this.bannerFading = false;
+  }
+
+  private dismissBannerFast(): void {
+    if (this.bannerText && !this.bannerFading) {
+      this.bannerFading = true;
+      this.bannerTimer = Math.min(this.bannerTimer, 0.15);
+      this.emitHud();
+    }
+  }
+
+  // --- Overdrive System ---
+
+  private addOverdriveBounce(): void {
+    if (this.overdriveActive) return;
+    // 25 accumulated bounces = 100% Overdrive!
+    this.overdriveCharge = Math.min(100, this.overdriveCharge + 4);
+    if (this.overdriveCharge >= 100) {
+      this.activateOverdrive();
+    }
+  }
+
+  private activateOverdrive(): void {
+    this.overdriveActive = true;
+    this.overdriveCharge = 100;
+    this.overdriveStartedDuringDrop = this.phase === 'DROPPING';
+
+    applyOverdriveToSlots(this.slots, true);
+    synthAudio.playOverdriveActivate();
+    haptics.pulseHeavy();
+    this.effects.flashScreen(0.28, COLORS.gold);
+    this.effects.pulseGrid(1, COLORS.gold);
+    this.effects.spawnShockwave(BOARD_W * 0.5, BOARD_H * 0.5, 290, COLORS.gold, 4.5, 0.52);
+    this.effects.spawnShockwave(BOARD_W * 0.5, BOARD_H * 0.5, 220, COLORS.magenta, 3.5, 0.42);
+    this.effects.addShake(9);
+    this.showBanner('⚡ OVERDRIVE · RANURAS MEJORADAS ⚡', COLORS.gold, 1.5);
+    this.emitHud();
+  }
+
+  private deactivateOverdrive(): void {
+    this.overdriveActive = false;
+    this.overdriveCharge = 0;
+    this.overdriveStartedDuringDrop = false;
+    applyOverdriveToSlots(this.slots, false);
+  }
+
+  // --- Boss Unique Mechanics ---
+
+  private electrifyRandomPegs(count: number): void {
+    const normals = this.pegs.filter((p) => p.alive && p.type === 'normal');
+    if (normals.length === 0) return;
+    for (let i = normals.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = normals[i];
+      normals[i] = normals[j];
+      normals[j] = tmp;
+    }
+
+    const picked = normals.slice(0, Math.min(count, normals.length));
+    if (picked.length > 0) {
+      synthAudio.playElectric();
+    }
+    for (const peg of picked) {
+      peg.type = 'electric';
+      peg.hp = 1;
+      peg.maxHp = 1;
+      peg.lit = false;
+      peg.hitFlash = 1;
+      peg.springScale = 0.72;
+      peg.springVel = 15;
+      this.effects.spawnLightning(this.boss.x, this.boss.y, peg.x, peg.y, COLORS.violet);
+      this.effects.spawnShockwave(peg.x, peg.y, peg.radius * 3, COLORS.violet, 2.2, 0.3);
+    }
+  }
+
+  private triggerAbyssalPhase2(): void {
+    this.boss.phase2Triggered = true;
+    const emergencyShield = Math.round(this.boss.maxHp * 0.35);
+    this.boss.shield += emergencyShield;
+    this.boss.maxShield = Math.max(this.boss.maxShield, this.boss.shield);
+
+    // Regenerate entire board filled with Bombs and 3-charge x2 Portals!
+    this.pegs = generateAbyssalPhase2Board(this.wave);
+    this.pendingDetonations = [];
+
+    synthAudio.playPhase2Alert();
+    haptics.pulseHeavy();
+    this.effects.triggerHitstop(0.035);
+    this.effects.addShake(15);
+    this.effects.flashScreen(0.36, COLORS.magenta);
+    this.effects.spawnShockwave(this.boss.x, this.boss.y, 260, COLORS.gold, 5, 0.55);
+    this.effects.spawnShockwave(this.boss.x, this.boss.y, 190, COLORS.magenta, 4, 0.45);
+    this.showBanner('⚠ FASE 2 · BOMBAS + PORTALES x2 + ESCUDO', COLORS.gold, 1.8);
+    this.emitHud();
+  }
+
+  private checkVortexFullPurification(): void {
+    if (this.boss.archetype !== 'vortex') return;
+    if (!this.vortexHadCorruptedThisTurn || this.vortexPurgeTriggeredThisTurn) return;
+
+    const anyCorruptedLeft = this.pegs.some((p) => p.alive && p.type === 'corrupted');
+    if (anyCorruptedLeft) return;
+
+    // Player purified ALL corrupted pegs in the turn -> massive 20% Max HP critical blast!
+    this.vortexPurgeTriggeredThisTurn = true;
+    const purgeDmg = Math.max(50, Math.round(this.boss.maxHp * 0.2));
+
+    haptics.pulseHeavy();
+    this.effects.spawnLaser(BOARD_W * 0.5, 480, this.boss.x, this.boss.y, COLORS.gold, 13);
+    this.effects.spawnShockwave(this.boss.x, this.boss.y, 165, COLORS.gold, 4.5, 0.48);
+    this.effects.flashScreen(0.26, COLORS.gold);
+    this.applyDamageToBoss(purgeDmg, this.boss.x, this.boss.y, true, 'PURGA -20% HP');
   }
 
   // --- Pointer Aim & One-Thumb Controls ---
@@ -341,7 +521,6 @@ export class GameController {
   }
 
   private updateAimFromPoint(x: number, y: number): void {
-    // Check extreme bottom-edge cancel zone
     const nowCancelled = y >= AIM_CANCEL_Y;
     if (nowCancelled !== this.isAimCancelled) {
       this.isAimCancelled = nowCancelled;
@@ -350,7 +529,6 @@ export class GameController {
 
     this.thumbPointer = { x, y };
 
-    // Ergonomic lower-half thumb aiming: sweep full [-70°, +70°] horizontally without occluding cannon or trajectory
     if (this.thumbMode) {
       const nx = clamp((x - BOARD_W * 0.5) / (BOARD_W * 0.4), -1, 1);
       const curved = Math.sign(nx) * Math.pow(Math.abs(nx), 1.12);
@@ -359,7 +537,6 @@ export class GameController {
       return;
     }
 
-    // Direct upper-half aiming (great for mouse precision or direct taps)
     const dx = x - LAUNCHER_X;
     let dy = y - LAUNCHER_Y;
     if (dy < 26) {
@@ -373,6 +550,9 @@ export class GameController {
     synthAudio.unlock();
     if (this.phase !== 'AIMING') return;
     if (this.activePointerId !== null) return;
+
+    // Immediately fade out wave/relic banner in 150ms when player touches to aim
+    this.dismissBannerFast();
 
     const pt = this.getBoardCoords(e);
     this.activePointerId = e.pointerId;
@@ -429,12 +609,22 @@ export class GameController {
   }
 
   private fireTurnVolley(): void {
+    this.hasFiredFirstShot = true;
     this.phase = 'DROPPING';
     this.turnCombo = 0;
     this.turnDamage = 0;
     this.launchQueue = this.getBallsPerTurn();
     this.launchedThisTurn = 0;
     this.launchCooldown = 0;
+    this.pendingDetonations = [];
+    this.boss.slotShiftTimer = 2.0;
+
+    this.vortexHadCorruptedThisTurn = this.pegs.some((p) => p.alive && p.type === 'corrupted');
+    this.vortexPurgeTriggeredThisTurn = false;
+
+    if (this.getRelicCount('extra_balls') > 0) this.pulseRelic('extra_balls');
+    if (this.getRelicCount('heavy_titan') > 0) this.pulseRelic('heavy_titan');
+
     this.emitHud();
   }
 
@@ -445,7 +635,6 @@ export class GameController {
     this.lastTimestamp = timestamp;
     this.time += rawDt;
 
-    // Hitstop micro-freeze (25ms tactile punch on crits & mega bombs)
     if (this.effects.hitstopTimer > 0) {
       this.effects.hitstopTimer = Math.max(0, this.effects.hitstopTimer - rawDt);
       this.renderFrame();
@@ -453,19 +642,17 @@ export class GameController {
       return;
     }
 
-    // Banner decay
     if (this.bannerTimer > 0) {
       this.bannerTimer -= rawDt;
       if (this.bannerTimer <= 0) {
         this.bannerText = null;
+        this.bannerFading = false;
         this.emitHud();
       }
     }
 
-    // Visual animations (boss idle rotation, peg spring recoil, slot bounce decay)
     this.updateVisualAnimations(rawDt);
 
-    // Fixed-step physics (multiplied cleanly by 1x / 2x / 3x during DROPPING!)
     const simMult = this.phase === 'DROPPING' ? this.speedMultiplier : 1;
     this.accumulator += rawDt * simMult;
     const maxSteps = 6 * simMult;
@@ -483,7 +670,6 @@ export class GameController {
     this.effects.update(rawDt);
     this.renderFrame();
 
-    // Throttled HUD updates during action for buttery 60 FPS
     this.hudSyncTimer += rawDt;
     if (this.hudSyncTimer >= 0.06) {
       this.hudSyncTimer = 0;
@@ -498,21 +684,31 @@ export class GameController {
     if (this.boss.hitFlash > 0) this.boss.hitFlash = Math.max(0, this.boss.hitFlash - dt * 5.5);
     if (this.boss.scaleKick > 0) this.boss.scaleKick = Math.max(0, this.boss.scaleKick - dt * 6.5);
     if (this.launcherRecoil > 0) this.launcherRecoil = Math.max(0, this.launcherRecoil - dt * 7);
+    if (this.shardCounterPulse > 0) {
+      this.shardCounterPulse = Math.max(0, this.shardCounterPulse - dt * 4.5);
+    }
 
-    // Damped harmonic spring (k=420, damping=14) drives crisp 1.0 -> 0.78 -> 1.45 -> 1.0 elastic bounce
+    // Rotate Hexa-Centinela orbital shields
+    for (let i = 0; i < this.boss.orbitalShields.length; i++) {
+      const sh = this.boss.orbitalShields[i];
+      sh.angle += dt * 1.65;
+      if (sh.hitFlash > 0) sh.hitFlash = Math.max(0, sh.hitFlash - dt * 5);
+    }
+
+    // Damped harmonic spring (1.0 -> 0.78 -> 1.45 -> 1.0) on pegs
     const springK = 420;
     const springDamp = 14;
     for (let i = 0; i < this.pegs.length; i++) {
       const p = this.pegs[i];
       if (!p.alive) continue;
-      if (p.spawnAnim < 1) p.spawnAnim = Math.min(1, p.spawnAnim + dt * 4.2);
+      if (p.spawnAnim < 1) p.spawnAnim = Math.min(1, p.spawnAnim + dt * 4.8);
       if (p.hitFlash > 0) p.hitFlash = Math.max(0, p.hitFlash - dt * 5.2);
       if (p.scaleKick > 0) p.scaleKick = Math.max(0, p.scaleKick - dt * 6.5);
 
       if (Math.abs(p.springScale - 1) > 0.002 || Math.abs(p.springVel) > 0.01) {
         const accel = (1 - p.springScale) * springK - p.springVel * springDamp;
         p.springVel += accel * dt;
-        p.springScale = clamp(p.springScale + p.springVel * dt, 0.65, 1.52);
+        p.springScale = clamp(p.springScale + p.springVel * dt, 0.2, 1.52);
       } else {
         p.springScale = 1;
         p.springVel = 0;
@@ -549,6 +745,28 @@ export class GameController {
       }
     }
 
+    // Prisma Voltaico: shift collector slots 1 step right every 2.0s during drop
+    if (this.boss.archetype === 'prism') {
+      this.boss.slotShiftTimer -= dt;
+      if (this.boss.slotShiftTimer <= 0) {
+        this.boss.slotShiftTimer = 2.0;
+        shiftSlotsRight(this.slots);
+        synthAudio.playSlotShift();
+      }
+    }
+
+    // Domino chain detonations (60ms beat +20% damage per chain depth!)
+    if (this.pendingDetonations.length > 0) {
+      for (let i = this.pendingDetonations.length - 1; i >= 0; i--) {
+        const item = this.pendingDetonations[i];
+        item.delay -= dt;
+        if (item.delay <= 0) {
+          this.pendingDetonations.splice(i, 1);
+          this.executeChainedDetonation(item);
+        }
+      }
+    }
+
     // Supernova Catalyst passive plasma arcs
     const hasCatalyst = this.getRelicCount('supernova_catalyst') > 0;
     if (hasCatalyst) {
@@ -559,10 +777,16 @@ export class GameController {
           b.plasmaTimer -= dt;
           if (b.plasmaTimer <= 0) {
             b.plasmaTimer = 0.24;
+            this.pulseRelic('supernova_catalyst');
             this.triggerPlasmaArc(b);
           }
         }
       }
+    }
+
+    const magnetStrength = this.getMagnetStrength();
+    if (magnetStrength > 0 && this.balls.length > 0 && Math.random() < 0.04) {
+      this.pulseRelic('center_magnet');
     }
 
     // Step 2D physics (4 sub-steps inside PhysicsEngine)
@@ -573,13 +797,15 @@ export class GameController {
       this.boss,
       this.slots,
       {
-        magnetStrength: this.getMagnetStrength(),
+        magnetStrength,
         ghostChance: this.getGhostChance(),
+        vortexActive: this.boss.archetype === 'vortex',
       },
       {
         onPegHit: (ball, peg, ix, iy, isGhost) => this.handlePegHit(ball, peg, ix, iy, isGhost),
         onWallHit: (ball, wx, wy) => this.handleWallHit(ball, wx, wy),
         onBossDirectHit: (ball, bx, by) => this.handleBossDirectHit(ball, bx, by),
+        onOrbitalShieldHit: (ball, shIdx, hx, hy) => this.handleOrbitalShieldHit(ball, shIdx, hx, hy),
         onSlotEnter: (ball, slot) => this.handleSlotEnter(ball, slot),
         onWatchdogKick: (ball) => {
           this.effects.spawnBurst(ball.x, ball.y, COLORS.cyan, 6, 50, 130, 2.2);
@@ -594,16 +820,41 @@ export class GameController {
       }
     }
 
-    // Check if boss was defeated mid-cascade!
     if (this.boss.hp <= 0) {
       this.handleBossDefeated();
       return;
     }
 
-    // Check end of turn
-    if (this.launchQueue <= 0 && this.balls.length === 0) {
+    if (
+      this.launchQueue <= 0 &&
+      this.balls.length === 0 &&
+      this.pendingDetonations.length === 0
+    ) {
       this.finishTurn();
     }
+  }
+
+  private executeChainedDetonation(item: PendingDetonation): void {
+    const peg = this.pegs.find((p) => p.id === item.pegId);
+    if (!peg || !peg.alive) return;
+
+    const chainMult = 1 + item.chainDepth * 0.2;
+    const arcColor = peg.type === 'electric' ? COLORS.violet : COLORS.orange;
+    this.effects.spawnLightning(item.sourceX, item.sourceY, peg.x, peg.y, arcColor);
+    this.effects.spawnTextPop(
+      peg.x,
+      peg.y - 16,
+      `CADENA +${item.chainDepth * 20}%`,
+      COLORS.gold,
+      0.95 + Math.min(0.35, item.chainDepth * 0.08)
+    );
+
+    const proxyBall = this.balls[0] ?? this.createBall(peg.x, peg.y, 0, 0, false);
+    proxyBall.damage = Math.max(proxyBall.damage, item.ballDamage);
+    this.turnCombo++;
+    this.addOverdriveBounce();
+    this.effects.triggerComboPulse();
+    this.triggerPegEffect(peg, proxyBall, peg.x, peg.y, true, item.chainDepth, chainMult);
   }
 
   // --- Ball Spawning & 90-Ball Supernova Cap ---
@@ -660,22 +911,21 @@ export class GameController {
       trail: [],
       lastHitPegId: -1,
       lastHitCooldown: 0,
+      lastShieldCooldown: 0,
       alive: true,
     };
   }
 
-  /**
-   * Performance protection: Hard-caps simultaneous balls at MAX_BALLS (90).
-   * Overflow spawns instantly fuse into a blazing golden Supernova Orb with multiplied charge!
-   */
   private pushBallOrSupernova(newBall: Ball, sourceBall?: Ball): void {
     if (this.balls.length < MAX_BALLS) {
       this.balls.push(newBall);
       return;
     }
 
-    // Fuse into source ball (or highest-charge active ball) -> ORBE SUPERNOVA!
-    const host = sourceBall && sourceBall.alive ? sourceBall : this.balls[Math.floor(Math.random() * this.balls.length)];
+    const host =
+      sourceBall && sourceBall.alive
+        ? sourceBall
+        : this.balls[Math.floor(Math.random() * this.balls.length)];
     if (!host) return;
 
     const wasSupernova = host.isSupernova;
@@ -720,7 +970,8 @@ export class GameController {
       radius: source.isSupernova ? source.radius : BALL_RADIUS,
       trail: [],
       lowSpeedTimer: 0,
-      lastHitCooldown: 0.05,
+      lastHitCooldown: 0.06,
+      lastShieldCooldown: 0.05,
     };
 
     this.pushBallOrSupernova(clone, source);
@@ -732,8 +983,29 @@ export class GameController {
     this.effects.spawnBurst(wx, wy, ball.color, 3, 40, 110, 2);
   }
 
+  private handleOrbitalShieldHit(
+    ball: Ball,
+    shieldIndex: number,
+    hitX: number,
+    hitY: number
+  ): void {
+    const sh = this.boss.orbitalShields[shieldIndex];
+    if (sh) sh.hitFlash = 1;
+
+    ball.damage = Math.round(ball.damage * 1.5);
+    ball.multiplier += 0.15;
+    this.turnCombo++;
+    this.addOverdriveBounce();
+    this.effects.triggerComboPulse();
+
+    synthAudio.playShieldBoost();
+    haptics.pulseTick();
+    this.effects.spawnShockwave(hitX, hitY, 44, COLORS.gold, 2.6, 0.28);
+    this.effects.spawnBurst(hitX, hitY, COLORS.gold, 12, 70, 220, 3);
+    this.effects.spawnTextPop(hitX, hitY - 10, '+50% CARGA!', COLORS.gold, 0.96);
+  }
+
   private handleBossDirectHit(ball: Ball, bx: number, by: number): void {
-    // Ball catapulted by REBOTE slammed directly into the Boss Core!
     const rawDmg = ball.damage * ball.multiplier * this.getGlobalTurnMultiplier() * 1.4;
     this.applyDamageToBoss(rawDmg, bx, by, true, 'IMPACTO DIRECTO');
   }
@@ -746,22 +1018,25 @@ export class GameController {
     isGhostPass: boolean
   ): void {
     this.turnCombo++;
+    this.addOverdriveBounce();
     this.effects.triggerComboPulse();
     ball.bounces++;
 
-    // Stacking Crit relic
+    if (this.getRelicCount('pentatonic_resonance') > 0 && this.turnCombo % 10 === 0) {
+      this.pulseRelic('pentatonic_resonance');
+    }
+
     const critRelic = this.getRelicCount('stacking_crit');
     if (critRelic > 0) {
       ball.critChance = Math.min(0.95, ball.critChance + 0.07 * critRelic);
       ball.critBonus += 0.18 * critRelic;
+      this.pulseRelic('stacking_crit');
     }
 
-    // Charge buildup per bounce
     const chargeGain = this.getBaseBallDamage() * (isGhostPass ? 1.3 : 1.0);
     ball.damage += chargeGain;
     ball.multiplier += 0.06;
 
-    // Color evolution as ball gets supercharged
     if (!ball.isSupernova && !ball.isHeavy) {
       const potential = ball.damage * ball.multiplier;
       if (potential >= 1200) ball.color = COLORS.gold;
@@ -777,31 +1052,33 @@ export class GameController {
     peg.springScale = 0.78;
     peg.springVel = 14.5;
 
-    // Crisp fading expanding light ring on every struck peg
     const ringColor = this.getPegAccentColor(peg);
     this.effects.spawnShockwave(peg.x, peg.y, peg.radius * 3.1, ringColor, 2.2, 0.28);
 
-    // Pentatonic ascending audio ping!
-    synthAudio.playPegHit(this.turnCombo - 1, ball.critChance > 0.45, ball.isSupernova);
+    synthAudio.playPegHit(
+      this.turnCombo - 1,
+      ball.critChance > 0.45,
+      ball.isSupernova,
+      this.overdriveActive
+    );
 
-    // Heavy Titan Sphere shockwave on every bounce
     if (ball.isHeavy) {
+      this.pulseRelic('heavy_titan');
       this.effects.spawnShockwave(impactX, impactY, 56, COLORS.orange, 2.6, 0.24);
       this.effects.addShake(3.2);
-      this.damageNearbyPegs(peg.x, peg.y, 58, ball, peg.id);
+      this.damageNearbyPegs(peg.x, peg.y, 58, ball, peg.id, 0);
     }
 
-    // Ghost pass visual
     if (isGhostPass) {
+      this.pulseRelic('ghost_orbs');
       this.effects.spawnBurst(impactX, impactY, COLORS.violet, 6, 50, 140, 2.4);
     }
 
-    // Trigger peg type behavior
-    this.triggerPegEffect(peg, ball, impactX, impactY, false);
+    this.triggerPegEffect(peg, ball, impactX, impactY, false, 0, 1);
 
-    // Mitosis relic: every 5 bounces clones the ball!
     const mitosisStacks = this.getRelicCount('mitosis');
     if (mitosisStacks > 0 && ball.bounces % 5 === 0) {
+      this.pulseRelic('mitosis');
       synthAudio.playDivider();
       for (let m = 0; m < mitosisStacks; m++) {
         this.cloneBall(ball, 0.34 + m * 0.14);
@@ -810,10 +1087,10 @@ export class GameController {
       this.effects.spawnTextPop(ball.x, ball.y - 12, 'MITOSIS!', COLORS.green, 0.9);
     }
 
-    // Chain Lightning relic bonus proc on normal pegs
     const chainStacks = this.getRelicCount('chain_lightning');
     if (peg.type === 'normal' && chainStacks > 0 && Math.random() < 0.22) {
-      this.triggerChainLightning(peg, ball, 1 + chainStacks);
+      this.pulseRelic('chain_lightning');
+      this.triggerChainLightning(peg, ball, 1 + chainStacks, 1);
     }
   }
 
@@ -837,7 +1114,9 @@ export class GameController {
     ball: Ball,
     x: number,
     y: number,
-    fromChain: boolean
+    fromChain: boolean,
+    chainDepth = 0,
+    chainMult = 1
   ): void {
     if (!peg.alive) return;
 
@@ -860,29 +1139,36 @@ export class GameController {
     switch (peg.type) {
       case 'normal': {
         this.effects.spawnBurst(x, y, peg.lit ? COLORS.yellow : COLORS.cyan, fromChain ? 5 : 8, 55, 185, 2.8);
-        this.effects.pulseGrid(0.18, COLORS.cyan);
+        this.effects.pulseGrid(0.18, this.overdriveActive ? COLORS.gold : COLORS.cyan);
         break;
       }
       case 'bomb': {
         const doubleStacks = this.getRelicCount('double_bomb');
-        const radius = 84 * (1 + doubleStacks * 0.35);
-        const blastMult = 1 + doubleStacks * 0.85;
+        if (doubleStacks > 0) this.pulseRelic('double_bomb');
+        const radius = 88 * (1 + doubleStacks * 0.35);
+        const blastMult = (1 + doubleStacks * 0.85) * chainMult;
 
-        synthAudio.playBomb(doubleStacks > 0);
+        synthAudio.playBomb(doubleStacks > 0 || chainDepth > 0);
         haptics.pulseShort();
         this.effects.spawnShockwave(peg.x, peg.y, radius, COLORS.orange, 4.5, 0.36);
         this.effects.spawnBurst(peg.x, peg.y, COLORS.orange, 22, 90, 320, 3.8);
         this.effects.spawnBurst(peg.x, peg.y, COLORS.yellow, 10, 60, 210, 2.8);
         this.effects.pulseGrid(0.65, COLORS.orange);
-        this.effects.addShake(doubleStacks > 0 ? 11 : 7.5);
+        this.effects.addShake(doubleStacks > 0 || chainDepth > 0 ? 11 : 7.5);
         this.effects.triggerHitstop(0.025);
 
-        // Bomb gives big instant charge AND direct blast damage to boss!
         ball.damage += this.getBaseBallDamage() * 2.4 * blastMult;
-        this.damageNearbyPegs(peg.x, peg.y, radius, ball, peg.id);
+        this.damageNearbyPegs(peg.x, peg.y, radius, ball, peg.id, chainDepth);
 
-        const directBlast = this.getBaseBallDamage() * 3.2 * blastMult * this.getGlobalTurnMultiplier();
-        this.applyDamageToBoss(directBlast, peg.x, peg.y, false, doubleStacks > 0 ? 'DOBLE BOMBA' : 'BOMBA');
+        const directBlast =
+          this.getBaseBallDamage() * 3.2 * blastMult * this.getGlobalTurnMultiplier();
+        const label =
+          chainDepth > 0
+            ? `CADENA x${chainDepth + 1}`
+            : doubleStacks > 0
+              ? 'DOBLE BOMBA'
+              : 'BOMBA';
+        this.applyDamageToBoss(directBlast, peg.x, peg.y, chainDepth >= 2, label);
 
         if (doubleStacks > 0) {
           this.effects.spawnShockwave(peg.x, peg.y, radius * 1.25, COLORS.yellow, 3, 0.48);
@@ -900,7 +1186,8 @@ export class GameController {
       }
       case 'electric': {
         const extraArcs = this.getRelicCount('chain_lightning') * 2;
-        this.triggerChainLightning(peg, ball, 3 + extraArcs);
+        if (extraArcs > 0) this.pulseRelic('chain_lightning');
+        this.triggerChainLightning(peg, ball, 3 + extraArcs, chainMult);
         break;
       }
       case 'corrupted': {
@@ -912,6 +1199,7 @@ export class GameController {
 
           const purifierStacks = this.getRelicCount('neon_purifier');
           if (purifierStacks > 0) {
+            this.pulseRelic('neon_purifier');
             const purifyDmg =
               ball.damage * (1.8 + (purifierStacks - 1) * 0.9) * this.getGlobalTurnMultiplier();
             this.effects.spawnLaser(peg.x, peg.y, this.boss.x, this.boss.y, COLORS.red, 6.5);
@@ -919,6 +1207,9 @@ export class GameController {
           } else {
             this.effects.spawnTextPop(peg.x, peg.y - 10, 'PURIFICADA', COLORS.cyan, 0.85);
           }
+
+          // Octa-Vórtice full corruption purge check!
+          this.checkVortexFullPurification();
         } else {
           this.effects.spawnBurst(peg.x, peg.y, COLORS.red, 8, 60, 180, 2.6);
         }
@@ -932,7 +1223,8 @@ export class GameController {
     cy: number,
     radius: number,
     ball: Ball,
-    ignorePegId: number
+    ignorePegId: number,
+    currentChainDepth: number
   ): void {
     const rSq = radius * radius;
     for (let i = 0; i < this.pegs.length; i++) {
@@ -941,14 +1233,38 @@ export class GameController {
       const dx = target.x - cx;
       const dy = target.y - cy;
       if (dx * dx + dy * dy <= rSq) {
+        // Domino Chain Reaction: Bombs & Electric pegs trigger 60ms later with +20% cumulative damage!
+        if (target.type === 'bomb' || target.type === 'electric') {
+          const alreadyQueued = this.pendingDetonations.some((d) => d.pegId === target.id);
+          if (!alreadyQueued) {
+            target.hitFlash = 1;
+            target.springScale = 1.25;
+            this.pendingDetonations.push({
+              pegId: target.id,
+              delay: 0.06,
+              chainDepth: currentChainDepth + 1,
+              ballDamage: ball.damage,
+              sourceX: cx,
+              sourceY: cy,
+            });
+          }
+          continue;
+        }
+
         this.turnCombo++;
+        this.addOverdriveBounce();
         ball.damage += this.getBaseBallDamage() * 0.85;
-        this.triggerPegEffect(target, ball, target.x, target.y, true);
+        this.triggerPegEffect(target, ball, target.x, target.y, true, currentChainDepth, 1);
       }
     }
   }
 
-  private triggerChainLightning(originPeg: Peg, ball: Ball, maxTargets: number): void {
+  private triggerChainLightning(
+    originPeg: Peg,
+    ball: Ball,
+    maxTargets: number,
+    chainMult = 1
+  ): void {
     synthAudio.playElectric();
     haptics.pulseShort();
     this.effects.pulseGrid(0.42, COLORS.violet);
@@ -971,9 +1287,10 @@ export class GameController {
       if (!target.alive) continue;
       this.effects.spawnLightning(prevX, prevY, target.x, target.y, COLORS.violet);
       this.turnCombo++;
-      ball.damage += this.getBaseBallDamage() * 1.2;
+      this.addOverdriveBounce();
+      ball.damage += this.getBaseBallDamage() * 1.2 * chainMult;
       ball.multiplier += 0.08;
-      this.triggerPegEffect(target, ball, target.x, target.y, true);
+      this.triggerPegEffect(target, ball, target.x, target.y, true, 0, chainMult);
       prevX = target.x;
       prevY = target.y;
     }
@@ -995,7 +1312,7 @@ export class GameController {
       this.effects.spawnLightning(ball.x, ball.y, closest.x, closest.y, COLORS.gold);
       synthAudio.playElectric();
       ball.damage += this.getBaseBallDamage();
-      this.triggerPegEffect(closest, ball, closest.x, closest.y, true);
+      this.triggerPegEffect(closest, ball, closest.x, closest.y, true, 0, 1);
     }
   }
 
@@ -1008,18 +1325,20 @@ export class GameController {
     if (slot.kind === 'rebound' && ball.reboundCount < MAX_REBOUNDS_PER_BALL) {
       ball.reboundCount += 1;
       const turboStacks = this.getRelicCount('turbo_rebound');
+      if (turboStacks > 0) this.pulseRelic('turbo_rebound');
 
-      // Catapult back upward with weighted energy matching GRAVITY = 940!
       ball.y = SLOT_TOP - ball.radius - 2;
       ball.vy = -(865 + Math.random() * 85);
       ball.vx = clamp(ball.vx * 0.65 + (Math.random() - 0.5) * 260, -280, 280);
-      ball.multiplier *= turboStacks > 0 ? 1.85 + (turboStacks - 1) * 0.5 : 1.35;
+      ball.multiplier *=
+        (turboStacks > 0 ? 1.85 + (turboStacks - 1) * 0.5 : 1.35) *
+        (this.overdriveActive ? 1.25 : 1);
       ball.lowSpeedTimer = 0;
 
       synthAudio.playRebound();
-      this.effects.spawnShockwave(ball.x, SLOT_TOP, 54, COLORS.green, 3, 0.28);
-      this.effects.spawnBurst(ball.x, SLOT_TOP, COLORS.green, 14, 70, 240, 3);
-      this.effects.spawnTextPop(ball.x, SLOT_TOP - 18, '¡REBOTE!', COLORS.green, 1.0);
+      this.effects.spawnShockwave(ball.x, SLOT_TOP, 54, slot.color, 3, 0.28);
+      this.effects.spawnBurst(ball.x, SLOT_TOP, slot.color, 14, 70, 240, 3);
+      this.effects.spawnTextPop(ball.x, SLOT_TOP - 18, '¡REBOTE!', slot.color, 1.0);
 
       if (turboStacks > 0) {
         const turboDmg = ball.damage * ball.multiplier * 0.65 * this.getGlobalTurnMultiplier();
@@ -1029,15 +1348,18 @@ export class GameController {
       return;
     }
 
-    // Consume ball & fire immediate neon laser beam straight into the Boss Core!
     ball.alive = false;
+
+    if (this.getRelicCount('boosted_x2') > 0 && slot.baseMultiplier >= 2) {
+      this.pulseRelic('boosted_x2');
+    }
 
     const slotMult = slot.kind === 'rebound' ? 3 : slot.multiplier;
     const catalystStacks = this.getRelicCount('supernova_catalyst');
-    const catalystMult =
-      catalystStacks > 0 && (ball.isSupernova || ball.damage * ball.multiplier >= 400)
-        ? 1.8 + (catalystStacks - 1) * 0.65
-        : 1;
+    const isCatalystPowered =
+      catalystStacks > 0 && (ball.isSupernova || ball.damage * ball.multiplier >= 400);
+    if (isCatalystPowered) this.pulseRelic('supernova_catalyst');
+    const catalystMult = isCatalystPowered ? 1.8 + (catalystStacks - 1) * 0.65 : 1;
 
     const isCrit = Math.random() < ball.critChance;
     const critMult = isCrit ? ball.critBonus : 1;
@@ -1080,7 +1402,6 @@ export class GameController {
       this.bestTurnDamageRun = this.turnDamage;
     }
 
-    // Shield absorbs damage before HP
     let remaining = dmg;
     if (this.boss.shield > 0) {
       const absorbed = Math.min(this.boss.shield, remaining);
@@ -1111,7 +1432,7 @@ export class GameController {
       300,
       dmg >= 1500 ? 3.8 : 2.8
     );
-    this.effects.pulseGrid(dmg >= 1500 ? 0.75 : 0.35, style.color);
+    this.effects.pulseGrid(dmg >= 1500 ? 0.75 : 0.35, this.overdriveActive ? COLORS.gold : style.color);
 
     if (dmg >= 1500 || isCrit) {
       this.effects.spawnShockwave(this.boss.x, this.boss.y, dmg >= 10000 ? 130 : 84, style.color, 3.6, 0.34);
@@ -1120,6 +1441,16 @@ export class GameController {
     } else {
       this.effects.addShake(2.8);
     }
+
+    // Núcleo Abisal Phase 2 trigger at <50% HP!
+    if (
+      this.boss.archetype === 'abyssal' &&
+      !this.boss.phase2Triggered &&
+      this.boss.hp > 0 &&
+      this.boss.hp <= this.boss.maxHp * 0.5
+    ) {
+      this.triggerAbyssalPhase2();
+    }
   }
 
   // --- Turn & Wave Lifecycle ---
@@ -1127,8 +1458,9 @@ export class GameController {
   private handleBossDefeated(): void {
     this.balls = [];
     this.launchQueue = 0;
+    this.pendingDetonations = [];
     this.phase = 'WAVE_CLEAR';
-    this.waveClearDelay = 1.05;
+    this.waveClearDelay = 1.1;
 
     synthAudio.playWaveClear();
     haptics.pulseHeavy();
@@ -1140,50 +1472,95 @@ export class GameController {
     this.effects.addShake(16);
     this.effects.triggerHitstop(0.035);
 
-    // Boss Aegis relic heals + shields on boss kill
+    // Award immediate in-run Neon Shards flying straight into the top HUD counter!
+    const bossShards = (this.boss.isElite ? 25 : 15) + Math.floor((this.wave - 1) * 4);
+    this.runShardsEarned += bossShards;
+    this.effects.spawnTextPop(this.boss.x, this.boss.y - 10, `+${bossShards} ◈`, COLORS.cyan, 1.2);
+    this.effects.spawnFlyingShards(this.boss.x, this.boss.y, 134, 22, 6);
+
     const aegisStacks = this.getRelicCount('boss_aegis');
     if (aegisStacks > 0) {
+      this.pulseRelic('boss_aegis');
       this.hp = Math.min(this.maxHp, this.hp + aegisStacks);
       this.tempShield += aegisStacks;
       this.effects.spawnTextPop(this.boss.x, this.boss.y + 42, `+${aegisStacks} ÉGIDA`, COLORS.shield, 1.05);
     }
 
-    // Update live best records immediately
-    if (this.wave > this.save.bestWave || this.bestTurnDamageRun > this.save.bestTurnDamage) {
-      this.save = {
-        ...this.save,
-        bestWave: Math.max(this.save.bestWave, this.wave),
-        bestTurnDamage: Math.max(this.save.bestTurnDamage, this.bestTurnDamageRun),
-      };
-      persistSave(this.save);
-    }
+    this.save = {
+      ...this.save,
+      neonShards: this.save.neonShards + bossShards,
+      bestWave: Math.max(this.save.bestWave, this.wave),
+      bestTurnDamage: Math.max(this.save.bestTurnDamage, this.bestTurnDamageRun),
+    };
+    persistSave(this.save);
 
     this.showBanner(`¡JEFE DESTRUIDO! · ELIGE RELIQUIA`, COLORS.gold, 1.4);
     this.emitHud();
   }
 
+  private regenerateDestroyedPegs(): void {
+    const deadPegs = this.pegs.filter((p) => !p.alive);
+    if (deadPegs.length === 0) return;
+
+    // Sort with slight center bias + randomness so the center never stays empty
+    const cx = BOARD_W * 0.5;
+    const cy = 468;
+    const scored = deadPegs.map((peg) => {
+      const dist = Math.hypot(peg.x - cx, peg.y - cy);
+      return { peg, score: dist * 0.55 + Math.random() * 160 };
+    });
+    scored.sort((a, b) => a.score - b.score);
+
+    const restoreCount = Math.max(1, Math.ceil(deadPegs.length * 0.35));
+    const toRestore = scored.slice(0, restoreCount);
+
+    for (let i = 0; i < toRestore.length; i++) {
+      const peg = toRestore[i].peg;
+      peg.alive = true;
+      peg.hp = peg.maxHp;
+      peg.lit = false;
+      peg.spawnAnim = 0;
+      peg.springScale = 0.25;
+      peg.springVel = 12;
+      peg.hitFlash = 0.9;
+      const col = this.getPegAccentColor(peg);
+      this.effects.spawnShockwave(peg.x, peg.y, peg.radius * 2.5, col, 1.8, 0.26);
+      this.effects.spawnBurst(peg.x, peg.y, col, 4, 30, 95, 2.1);
+    }
+  }
+
   private finishTurn(): void {
-    // 1. Check surviving red corrupted pegs (drain energy for next turn!)
+    // 1. Overdrive lifecycle: stays active for 1 full turn before resetting
+    if (this.overdriveActive) {
+      if (this.overdriveStartedDuringDrop) {
+        // Triggered mid-turn: keep active for the entire upcoming full turn!
+        this.overdriveStartedDuringDrop = false;
+      } else {
+        this.deactivateOverdrive();
+      }
+    }
+
+    // 2. Check surviving red corrupted pegs (drain energy for next turn!)
     const survivingCorrupted = this.pegs.filter((p) => p.alive && p.type === 'corrupted');
     if (survivingCorrupted.length > 0) {
       this.energyPenalty = Math.min(0.45, survivingCorrupted.length * 0.15);
       synthAudio.playCorruptDrain();
       for (const cp of survivingCorrupted) {
-        this.effects.spawnLightning(cp.x, cp.y, LAUNCHER_X, LAUNCHER_Y, COLORS.red);
+        this.effects.spawnLightning(cp.x, cp.y, this.boss.x, 94, COLORS.red);
         this.effects.spawnBurst(cp.x, cp.y, COLORS.red, 8, 40, 120, 2.5);
       }
       this.effects.spawnTextPop(
-        LAUNCHER_X,
-        LAUNCHER_Y + 26,
+        BOARD_W * 0.5,
+        104,
         `-${Math.round(this.energyPenalty * 100)}% ENERGÍA`,
         COLORS.red,
-        1.0
+        0.95
       );
     } else {
       this.energyPenalty = 0;
     }
 
-    // 2. Boss attack countdown
+    // 3. Boss attack countdown
     this.boss.turnsToAttack -= 1;
     if (this.boss.turnsToAttack <= 0) {
       this.executeBossAttack();
@@ -1194,14 +1571,23 @@ export class GameController {
       this.boss.turnsToAttack = this.boss.maxTurnsToAttack;
     }
 
-    // 3. Replenish peg board smoothly if player cleared most of it
+    // 4. Zero empty boards: automatically materialize 35% of destroyed pegs every turn!
+    this.regenerateDestroyedPegs();
+
+    // Safety full refresh if board somehow still has < 10 pegs
     const aliveCount = this.pegs.filter((p) => p.alive).length;
-    if (aliveCount < 14) {
+    if (aliveCount < 10) {
       this.pegs = generatePegBoard(
         this.wave + Math.floor(Math.random() * 2),
-        this.save.upgrades.specialChance * 0.07
+        this.save.upgrades.specialChance * 0.07,
+        this.boss.archetype
       );
       this.showBanner('TABLERO REGENERADO', COLORS.cyan, 1.1);
+    }
+
+    // 5. Prisma Voltaico electrifies 3 random normal pegs each turn
+    if (this.boss.archetype === 'prism') {
+      this.electrifyRandomPegs(3);
     }
 
     this.phase = 'AIMING';
@@ -1210,6 +1596,7 @@ export class GameController {
 
   private executeBossAttack(): void {
     synthAudio.playBossAttack();
+    haptics.pulseHeavy();
     this.effects.addShake(15);
     this.effects.flashScreen(0.36, COLORS.red);
     this.effects.spawnShockwave(this.boss.x, this.boss.y, 260, COLORS.red, 5, 0.45);
@@ -1228,13 +1615,15 @@ export class GameController {
     this.phase = 'GAME_OVER';
     this.balls = [];
     this.launchQueue = 0;
+    this.pendingDetonations = [];
+    this.overdriveActive = false;
     synthAudio.playGameOver();
 
-    const shardsEarned = calculateShardsEarned(
-      this.wave,
-      this.bestTurnDamageRun,
-      this.totalDamageRun
+    const totalRunShards = Math.max(
+      this.runShardsEarned + 6,
+      calculateShardsEarned(this.wave, this.bestTurnDamageRun, this.totalDamageRun)
     );
+    const bonusAtEnd = Math.max(0, totalRunShards - this.runShardsEarned);
     const isNewBestWave = this.wave > this.save.bestWave;
     const isNewBestDamage = this.bestTurnDamageRun > this.save.bestTurnDamage;
 
@@ -1242,7 +1631,7 @@ export class GameController {
       ...this.save,
       bestWave: Math.max(this.save.bestWave, this.wave),
       bestTurnDamage: Math.max(this.save.bestTurnDamage, this.bestTurnDamageRun),
-      neonShards: this.save.neonShards + shardsEarned,
+      neonShards: this.save.neonShards + bonusAtEnd,
       totalRuns: this.save.totalRuns + 1,
     };
     persistSave(this.save);
@@ -1251,7 +1640,7 @@ export class GameController {
       waveReached: this.wave,
       bestTurnDamage: this.bestTurnDamageRun,
       totalDamage: this.totalDamageRun,
-      shardsEarned,
+      shardsEarned: totalRunShards,
       isNewBestWave,
       isNewBestDamage,
     };
@@ -1271,7 +1660,8 @@ export class GameController {
             LAUNCHER_Y,
             this.aimAngle,
             this.pegs,
-            this.getMagnetStrength()
+            this.getMagnetStrength(),
+            this.boss.archetype === 'vortex'
           )
         : null;
 
@@ -1294,14 +1684,20 @@ export class GameController {
       turnCombo: this.turnCombo,
       turnDamage: this.turnDamage,
       energyPenalty: this.energyPenalty,
+      overdriveCharge: this.overdriveCharge,
+      overdriveActive: this.overdriveActive,
     });
   }
 
   public getSnapshot(): HudSnapshot {
-    const relics: Array<{ def: RelicDef; count: number }> = [];
+    const now = performance.now();
+    const relics: Array<{ def: RelicDef; count: number; flashing: boolean }> = [];
     this.ownedRelics.forEach((count, id) => {
       const def = RELIC_BY_ID[id];
-      if (def) relics.push({ def, count });
+      if (def) {
+        const flashUntil = this.relicFlashUntil.get(id) ?? 0;
+        relics.push({ def, count, flashing: flashUntil > now });
+      }
     });
 
     return {
@@ -1318,8 +1714,15 @@ export class GameController {
       turnMultiplier: this.getGlobalTurnMultiplier(),
       speedMultiplier: this.speedMultiplier,
       muted: synthAudio.isMuted(),
+      hasFiredFirstShot: this.hasFiredFirstShot,
+      overdriveCharge: this.overdriveCharge,
+      overdriveActive: this.overdriveActive,
+      runShardsEarned: this.runShardsEarned,
+      shardCounterPulse: this.shardCounterPulse,
       boss: {
         name: this.boss.name,
+        abilityLabel: this.boss.abilityLabel,
+        isElite: this.boss.isElite,
         hp: this.boss.hp,
         maxHp: this.boss.maxHp,
         shield: this.boss.shield,
@@ -1336,6 +1739,7 @@ export class GameController {
       energyPenalty: this.energyPenalty,
       bannerText: this.bannerText,
       bannerColor: this.bannerColor,
+      bannerFading: this.bannerFading,
     };
   }
 

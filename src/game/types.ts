@@ -12,6 +12,8 @@ export type SlotKind = 'mult' | 'rebound';
 
 export type BossShape = 'hex' | 'prism' | 'octa' | 'star' | 'singularity';
 
+export type BossArchetype = 'sentinel' | 'prism' | 'vortex' | 'abyssal';
+
 export type RelicRarity = 'COMÚN' | 'RARA' | 'ÉPICA' | 'MÍTICA';
 
 export type RelicId =
@@ -94,6 +96,7 @@ export interface Ball {
   trail: TrailPoint[];
   lastHitPegId: number;
   lastHitCooldown: number;
+  lastShieldCooldown: number;
   alive: boolean;
 }
 
@@ -124,11 +127,26 @@ export interface PegPopEffect {
   maxLife: number;
 }
 
+export interface FlyingShard {
+  x: number;
+  y: number;
+  startX: number;
+  startY: number;
+  ctrlX: number;
+  ctrlY: number;
+  targetX: number;
+  targetY: number;
+  progress: number;
+  duration: number;
+  delay: number;
+}
+
 export interface CollectorSlot {
   index: number;
   x: number;
   width: number;
   kind: SlotKind;
+  baseMultiplier: number;
   multiplier: number;
   label: string;
   color: string;
@@ -136,9 +154,20 @@ export interface CollectorSlot {
   compress: number;
 }
 
+export interface OrbitalShield {
+  angle: number;
+  orbitRadius: number;
+  radius: number;
+  hitFlash: number;
+}
+
 export interface BossState {
   wave: number;
   name: string;
+  archetype: BossArchetype;
+  abilityLabel: string;
+  isElite: boolean;
+  phase2Triggered: boolean;
   shape: BossShape;
   x: number;
   y: number;
@@ -157,6 +186,8 @@ export interface BossState {
   scaleKick: number;
   enraged: boolean;
   patternLabel: string;
+  orbitalShields: OrbitalShield[];
+  slotShiftTimer: number;
 }
 
 export interface Particle {
@@ -208,6 +239,10 @@ export interface FloatingNumber {
   y: number;
   vy: number;
   text: string;
+  baseText?: string;
+  stackCount: number;
+  lastStackTime: number;
+  popBump: number;
   subtext?: string;
   color: string;
   scale: number;
@@ -244,8 +279,15 @@ export interface HudSnapshot {
   turnMultiplier: number;
   speedMultiplier: 1 | 2 | 3;
   muted: boolean;
+  hasFiredFirstShot: boolean;
+  overdriveCharge: number; // 0..100
+  overdriveActive: boolean;
+  runShardsEarned: number;
+  shardCounterPulse: number;
   boss: {
     name: string;
+    abilityLabel: string;
+    isElite: boolean;
     hp: number;
     maxHp: number;
     shield: number;
@@ -255,11 +297,12 @@ export interface HudSnapshot {
     accentColor: string;
     patternLabel: string;
   };
-  relics: Array<{ def: RelicDef; count: number }>;
+  relics: Array<{ def: RelicDef; count: number; flashing: boolean }>;
   relicDraft: RelicDef[];
   save: PersistentSave;
   runSummary: RunSummary | null;
   energyPenalty: number;
   bannerText: string | null;
   bannerColor: string;
+  bannerFading: boolean;
 }

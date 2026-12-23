@@ -19,6 +19,7 @@ export interface PhysicsCallbacks {
   onPegHit: (ball: Ball, peg: Peg, impactX: number, impactY: number, isGhostPass: boolean) => void;
   onWallHit: (ball: Ball, x: number, y: number) => void;
   onBossDirectHit: (ball: Ball, x: number, y: number) => void;
+  onOrbitalShieldHit: (ball: Ball, shieldIndex: number, hitX: number, hitY: number) => void;
   onSlotEnter: (ball: Ball, slot: CollectorSlot) => void;
   onWatchdogKick: (ball: Ball) => void;
 }
@@ -26,6 +27,7 @@ export interface PhysicsCallbacks {
 export interface PhysicsOptions {
   magnetStrength: number; // 0 when no magnet relic, >0 when active
   ghostChance: number; // 0..0.75 probability to phase through pegs
+  vortexActive: boolean; // Octa-Vórtice subtle pull toward alive corrupted pegs
 }
 
 const WALL_RESTITUTION = 0.80;
@@ -47,6 +49,9 @@ export class PhysicsEngine {
   ): void {
     const subDt = dt / SUBSTEPS;
     const dividerXs = this.getDividerPins(slots);
+    const corruptedPegs = options.vortexActive
+      ? pegs.filter((p) => p.alive && p.type === 'corrupted')
+      : [];
 
     for (let s = 0; s < SUBSTEPS; s++) {
       for (let i = 0; i < balls.length; i++) {
@@ -59,6 +64,9 @@ export class PhysicsEngine {
             b.lastHitPegId = -1;
           }
         }
+        if (b.lastShieldCooldown > 0) {
+          b.lastShieldCooldown = Math.max(0, b.lastShieldCooldown - subDt);
+        }
 
         // Weighted gravity + crisp minimal air drag
         b.vy += GRAVITY * subDt;
@@ -69,6 +77,29 @@ export class PhysicsEngine {
         if (options.magnetStrength > 0 && b.y > 240) {
           const dxCenter = BOARD_W * 0.5 - b.x;
           b.vx += dxCenter * options.magnetStrength * subDt;
+        }
+
+        // Octa-Vórtice subtle gravity well curving balls gently toward nearest corrupted peg
+        if (corruptedPegs.length > 0 && b.y > 235 && b.y < SLOT_TOP - 25) {
+          let nearest: Peg | null = null;
+          let bestDistSq = 185 * 185;
+          for (let c = 0; c < corruptedPegs.length; c++) {
+            const cp = corruptedPegs[c];
+            if (!cp.alive) continue;
+            const dx = cp.x - b.x;
+            const dy = cp.y - b.y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq < bestDistSq && dSq > 400) {
+              bestDistSq = dSq;
+              nearest = cp;
+            }
+          }
+          if (nearest) {
+            const dist = Math.sqrt(bestDistSq);
+            const pull = (1 - dist / 185) * 290;
+            b.vx += ((nearest.x - b.x) / dist) * pull * subDt;
+            b.vy += ((nearest.y - b.y) / dist) * pull * 0.45 * subDt;
+          }
         }
 
         // Subtle edge magnetism near bottom slots so balls funnel cleanly off dividers
@@ -85,10 +116,8 @@ export class PhysicsEngine {
           if (nearestSlot) {
             const slotCenterX = nearestSlot.x + nearestSlot.width * 0.5;
             const offsetFromCenter = slotCenterX - b.x;
-            // Stronger gentle pull when near the slot edge/divider, zero interference in the middle
             const edgeFactor = Math.min(1, Math.abs(offsetFromCenter) / (nearestSlot.width * 0.5));
             b.vx += offsetFromCenter * (5.2 + edgeFactor * 8.5) * subDt;
-            // Slight downward nudge if hovering slowly near the divider tops
             if (Math.abs(b.vy) < 120 && edgeFactor > 0.65) {
               b.vy += 320 * subDt;
             }
@@ -125,6 +154,35 @@ export class PhysicsEngine {
           b.y = PLAY_TOP + b.radius;
           b.vy = Math.abs(b.vy) * 0.72;
           cb.onWallHit(b, b.x, PLAY_TOP);
+        }
+
+        // Hexa-Centinela orbital mini-shields collision (+50% charge bounce!)
+        if (boss.orbitalShields.length > 0 && b.y < boss.y + boss.radius + 54 && b.lastShieldCooldown <= 0) {
+          for (let shIdx = 0; shIdx < boss.orbitalShields.length; shIdx++) {
+            const sh = boss.orbitalShields[shIdx];
+            const sx = boss.x + Math.cos(sh.angle) * sh.orbitRadius;
+            const sy = boss.y + Math.sin(sh.angle) * sh.orbitRadius;
+            const dx = b.x - sx;
+            const dy = b.y - sy;
+            const minDist = b.radius + sh.radius;
+            const distSq = dx * dx + dy * dy;
+            if (distSq < minDist * minDist && distSq > 0.0001) {
+              const dist = Math.sqrt(distSq);
+              const nx = dx / dist;
+              const ny = dy / dist;
+              b.x = sx + nx * (minDist + 1);
+              b.y = sy + ny * (minDist + 1);
+              const vn = b.vx * nx + b.vy * ny;
+              if (vn < 0) {
+                b.vx -= (1 + 0.92) * vn * nx;
+                b.vy -= (1 + 0.92) * vn * ny;
+              }
+              if (b.vy < 140) b.vy = 190;
+              b.lastShieldCooldown = 0.09;
+              cb.onOrbitalShieldHit(b, shIdx, sx + nx * sh.radius, sy + ny * sh.radius);
+              break;
+            }
+          }
         }
 
         // Direct collision with Boss Core (e.g., when catapulted up by REBOTE!)
@@ -351,9 +409,13 @@ export class PhysicsEngine {
     originY: number,
     angle: number,
     pegs: Peg[],
-    magnetStrength: number
+    magnetStrength: number,
+    vortexActive = false
   ): TrajectoryResult {
     const points: Vec2[] = [];
+    const corruptedPegs = vortexActive
+      ? pegs.filter((p) => p.alive && p.type === 'corrupted')
+      : [];
     let x = originX;
     let y = originY;
     let vx = Math.cos(angle) * LAUNCH_SPEED;
@@ -368,6 +430,26 @@ export class PhysicsEngine {
       vy += GRAVITY * simDt;
       if (magnetStrength > 0 && y > 240) {
         vx += (BOARD_W * 0.5 - x) * magnetStrength * simDt;
+      }
+      if (corruptedPegs.length > 0 && y > 235 && y < SLOT_TOP - 25) {
+        let nearest: Peg | null = null;
+        let bestDistSq = 185 * 185;
+        for (let c = 0; c < corruptedPegs.length; c++) {
+          const cp = corruptedPegs[c];
+          const dx = cp.x - x;
+          const dy = cp.y - y;
+          const dSq = dx * dx + dy * dy;
+          if (dSq < bestDistSq && dSq > 400) {
+            bestDistSq = dSq;
+            nearest = cp;
+          }
+        }
+        if (nearest) {
+          const dist = Math.sqrt(bestDistSq);
+          const pull = (1 - dist / 185) * 290;
+          vx += ((nearest.x - x) / dist) * pull * simDt;
+          vy += ((nearest.y - y) / dist) * pull * 0.45 * simDt;
+        }
       }
       x += vx * simDt;
       y += vy * simDt;

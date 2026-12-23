@@ -1,6 +1,7 @@
 import { COLORS, formatNumber, getDamageStyle } from './constants';
 import type {
   FloatingNumber,
+  FlyingShard,
   LaserBeam,
   LightningBolt,
   Particle,
@@ -16,6 +17,7 @@ export class EffectsEngine {
   public particles: Particle[] = [];
   public shockwaves: Shockwave[] = [];
   public pegPops: PegPopEffect[] = [];
+  public flyingShards: FlyingShard[] = [];
   public lightning: LightningBolt[] = [];
   public lasers: LaserBeam[] = [];
   public numbers: FloatingNumber[] = [];
@@ -31,10 +33,13 @@ export class EffectsEngine {
   public screenFlashColor: string = COLORS.white;
   public comboPulse = 0;
 
+  private onShardArrive: (() => void) | null = null;
+
   public clear(): void {
     this.particles.length = 0;
     this.shockwaves.length = 0;
     this.pegPops.length = 0;
+    this.flyingShards.length = 0;
     this.lightning.length = 0;
     this.lasers.length = 0;
     this.numbers.length = 0;
@@ -45,6 +50,10 @@ export class EffectsEngine {
     this.gridPulse = 0;
     this.screenFlash = 0;
     this.comboPulse = 0;
+  }
+
+  public setShardArriveCallback(cb: () => void): void {
+    this.onShardArrive = cb;
   }
 
   public triggerComboPulse(): void {
@@ -60,6 +69,33 @@ export class EffectsEngine {
       life: 0.24,
       maxLife: 0.24,
     });
+  }
+
+  public spawnFlyingShards(
+    fromX: number,
+    fromY: number,
+    targetX: number,
+    targetY: number,
+    count: number
+  ): void {
+    const n = Math.min(10, Math.max(3, count));
+    for (let i = 0; i < n; i++) {
+      const spreadX = (Math.random() - 0.5) * 180;
+      const spreadY = 30 + Math.random() * 90;
+      this.flyingShards.push({
+        x: fromX,
+        y: fromY,
+        startX: fromX + (Math.random() - 0.5) * 24,
+        startY: fromY + (Math.random() - 0.5) * 24,
+        ctrlX: fromX + spreadX,
+        ctrlY: fromY + spreadY,
+        targetX,
+        targetY,
+        progress: 0,
+        duration: 0.52 + Math.random() * 0.2,
+        delay: i * 0.045,
+      });
+    }
   }
 
   public triggerHitstop(durationSec = 0.025): void {
@@ -195,12 +231,16 @@ export class EffectsEngine {
     const text = isCrit ? `${formatNumber(damage)}!` : formatNumber(damage);
     const scale = style.scale * (isCrit ? 1.18 : 1.0);
     const maxLife = damage >= 1500 || isCrit ? 1.05 : 0.78;
+    const now = performance.now();
 
     this.numbers.push({
       x: x + (Math.random() - 0.5) * 20,
       y: y + (Math.random() - 0.5) * 10,
       vy: -58 - scale * 16,
       text,
+      stackCount: 1,
+      lastStackTime: now,
+      popBump: 0,
       subtext,
       color: isCrit && damage < 10000 ? COLORS.gold : style.color,
       scale,
@@ -210,7 +250,33 @@ export class EffectsEngine {
     });
   }
 
+  /**
+   * Deduplicates repeated floating pop texts in the same zone within 250ms:
+   * updates "¡REBOTE!" -> "¡REBOTE x2!" -> "¡REBOTE x3!" with a crisp scale bump.
+   */
   public spawnTextPop(x: number, y: number, text: string, color: string, scale = 0.92): void {
+    const now = performance.now();
+    const radiusSq = 95 * 95;
+
+    for (let i = this.numbers.length - 1; i >= 0; i--) {
+      const existing = this.numbers[i];
+      if (existing.baseText !== text) continue;
+      if (now - existing.lastStackTime > 250) continue;
+
+      const dx = existing.x - x;
+      const dy = existing.y - y;
+      if (dx * dx + dy * dy <= radiusSq) {
+        existing.stackCount += 1;
+        existing.lastStackTime = now;
+        existing.text = formatStackedPop(text, existing.stackCount);
+        existing.life = existing.maxLife * 0.94;
+        existing.popBump = 1;
+        existing.scale = Math.min(1.42, existing.scale + 0.06);
+        existing.vy = -34;
+        return;
+      }
+    }
+
     if (this.numbers.length >= MAX_NUMBERS) {
       this.numbers.shift();
     }
@@ -219,6 +285,10 @@ export class EffectsEngine {
       y,
       vy: -52,
       text,
+      baseText: text,
+      stackCount: 1,
+      lastStackTime: now,
+      popBump: 0,
       color,
       scale,
       life: 0.85,
@@ -228,7 +298,6 @@ export class EffectsEngine {
   }
 
   public update(dt: number): void {
-    // Camera shake decay
     if (this.shakeAmount > 0.1) {
       const angle = Math.random() * Math.PI * 2;
       this.shakeX = Math.cos(angle) * this.shakeAmount;
@@ -240,7 +309,6 @@ export class EffectsEngine {
       this.shakeY = 0;
     }
 
-    // Grid pulse, combo beat & screen flash decay
     if (this.gridPulse > 0) {
       this.gridPulse = Math.max(0, this.gridPulse - dt * 2.2);
     }
@@ -251,7 +319,6 @@ export class EffectsEngine {
       this.screenFlash = Math.max(0, this.screenFlash - dt * 2.6);
     }
 
-    // Update elastic shattered peg pops
     for (let i = this.pegPops.length - 1; i >= 0; i--) {
       this.pegPops[i].life -= dt;
       if (this.pegPops[i].life <= 0) {
@@ -259,7 +326,26 @@ export class EffectsEngine {
       }
     }
 
-    // Update particles
+    // Update flying Neon Shards arcing toward top HUD counter
+    for (let i = this.flyingShards.length - 1; i >= 0; i--) {
+      const sh = this.flyingShards[i];
+      if (sh.delay > 0) {
+        sh.delay -= dt;
+        continue;
+      }
+      sh.progress += dt / sh.duration;
+      if (sh.progress >= 1) {
+        this.flyingShards.splice(i, 1);
+        this.spawnBurst(sh.targetX, sh.targetY, COLORS.cyan, 4, 30, 90, 2);
+        this.onShardArrive?.();
+        continue;
+      }
+      const t = sh.progress * sh.progress * (3 - 2 * sh.progress); // smoothstep
+      const inv = 1 - t;
+      sh.x = inv * inv * sh.startX + 2 * inv * t * sh.ctrlX + t * t * sh.targetX;
+      sh.y = inv * inv * sh.startY + 2 * inv * t * sh.ctrlY + t * t * sh.targetY;
+    }
+
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
@@ -275,7 +361,6 @@ export class EffectsEngine {
       p.alpha = p.life / p.maxLife;
     }
 
-    // Update shockwaves
     for (let i = this.shockwaves.length - 1; i >= 0; i--) {
       const sw = this.shockwaves[i];
       sw.life -= dt;
@@ -288,7 +373,6 @@ export class EffectsEngine {
       sw.radius = 6 + (sw.maxRadius - 6) * eased;
     }
 
-    // Update lightning bolts
     for (let i = this.lightning.length - 1; i >= 0; i--) {
       this.lightning[i].life -= dt;
       if (this.lightning[i].life <= 0) {
@@ -296,7 +380,6 @@ export class EffectsEngine {
       }
     }
 
-    // Update lasers
     for (let i = this.lasers.length - 1; i >= 0; i--) {
       this.lasers[i].life -= dt;
       if (this.lasers[i].life <= 0) {
@@ -304,7 +387,6 @@ export class EffectsEngine {
       }
     }
 
-    // Update floating numbers
     for (let i = this.numbers.length - 1; i >= 0; i--) {
       const fn = this.numbers[i];
       fn.life -= dt;
@@ -312,8 +394,19 @@ export class EffectsEngine {
         this.numbers.splice(i, 1);
         continue;
       }
+      if (fn.popBump > 0) {
+        fn.popBump = Math.max(0, fn.popBump - dt * 7);
+      }
       fn.y += fn.vy * dt;
       fn.vy *= Math.exp(-3.4 * dt);
     }
   }
+}
+
+function formatStackedPop(baseText: string, count: number): string {
+  if (count <= 1) return baseText;
+  if (baseText.endsWith('!')) {
+    return `${baseText.slice(0, -1)} x${count}!`;
+  }
+  return `${baseText} x${count}`;
 }

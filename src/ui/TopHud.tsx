@@ -1,6 +1,6 @@
 import { MAX_BALLS } from '../game/constants';
 import type { HudSnapshot } from '../game/types';
-import { HeartShieldIcon, SoundIcon, TempShieldIcon } from './Icons';
+import { HeartShieldIcon, ShardIcon, SoundIcon, TempShieldIcon } from './Icons';
 
 interface TopHudProps {
   hud: HudSnapshot;
@@ -12,6 +12,7 @@ export function TopHud({ hud, onCycleSpeed, onToggleMute }: TopHudProps) {
   const isPlaying = hud.phase !== 'TITLE';
   const isDropping = hud.phase === 'DROPPING';
   const supernovaCapHit = hud.ballsActive >= MAX_BALLS - 2;
+  const shardPulsing = hud.shardCounterPulse > 0.12;
 
   return (
     <header className="top-hud" aria-label="Estado de partida">
@@ -31,6 +32,16 @@ export function TopHud({ hud, onCycleSpeed, onToggleMute }: TopHudProps) {
                 <TempShieldIcon key={`sh-${idx}`} size={15} />
               ))}
             </div>
+
+            {hud.runShardsEarned > 0 && (
+              <span
+                className={`shard-run-chip ${shardPulsing ? 'shard-run-chip--pulse' : ''}`}
+                title="Fragmentos ganados en esta partida"
+              >
+                <ShardIcon size={11} />
+                {hud.runShardsEarned}
+              </span>
+            )}
 
             {isDropping && (
               <span className={`orb-chip ${supernovaCapHit ? 'orb-chip--nova' : ''}`}>

@@ -46,6 +46,8 @@ export interface RenderState {
   turnCombo: number;
   turnDamage: number;
   energyPenalty: number;
+  overdriveCharge: number;
+  overdriveActive: boolean;
 }
 
 export class Renderer {
@@ -63,43 +65,65 @@ export class Renderer {
       ctx.translate(effects.shakeX, effects.shakeY);
     }
 
-    // 1. Pulsing cyber background grid
-    this.drawBackgroundGrid(ctx, time, effects.gridPulse, effects.gridPulseColor, state.boss.accentColor);
+    // 1. Pulsing cyber background grid (gold/magenta surge during OVERDRIVE!)
+    this.drawBackgroundGrid(
+      ctx,
+      time,
+      effects.gridPulse,
+      effects.gridPulseColor,
+      state.boss.accentColor,
+      state.overdriveActive
+    );
 
-    // 1b. Giant translucent pulsing COMBO xN center-background watermark
-    if (state.turnCombo >= 2 && (state.phase === 'DROPPING' || state.phase === 'WAVE_CLEAR')) {
-      this.drawComboWatermark(ctx, state.turnCombo, effects.comboPulse, time);
+    // 1b. Octa-Vórtice subtle gravity vortex swirl behind pegs
+    if (state.boss.archetype === 'vortex' && state.phase !== 'TITLE') {
+      this.drawVortexField(ctx, time);
     }
 
-    // 2. Arena walls & side rails
-    this.drawArenaFrame(ctx, state.boss.accentColor, effects.gridPulse);
+    // 1c. Giant translucent pulsing COMBO xN center-background watermark
+    const showComboWatermark =
+      (state.phase === 'DROPPING' || state.phase === 'WAVE_CLEAR') &&
+      (state.overdriveActive ? state.turnCombo >= 1 : state.turnCombo >= 2);
+    if (showComboWatermark) {
+      this.drawComboWatermark(ctx, state.turnCombo, effects.comboPulse, time, state.overdriveActive);
+    }
 
-    // 3. Bottom collector slots (x1, x2, x5, REBOTE, x2)
-    this.drawCollectorSlots(ctx, state.slots, time);
+    // 2. Arena rails + integrated luminous OVERDRIVE edge meter
+    this.drawArenaFrame(
+      ctx,
+      state.boss.accentColor,
+      effects.gridPulse,
+      state.overdriveCharge,
+      state.overdriveActive,
+      time
+    );
+
+    // 3. Bottom collector slots
+    this.drawCollectorSlots(ctx, state.slots, time, state.overdriveActive);
 
     // 4. Trajectory preview line (when aiming)
     if (state.phase === 'AIMING' && state.trajectory) {
       this.drawTrajectory(ctx, state.trajectory, state.isAiming, state.isAimCancelled, time);
     }
 
-    // 5. Pegs
+    // 5. Pegs (with 3-charge x2 portal segments and spring scale)
     this.drawPegs(ctx, state.pegs, time);
 
-    // 6. Geometric Boss Core at top
-    this.drawBoss(ctx, state.boss, time);
+    // 6. Geometric Boss Core, orbital mini-shields, bars, ability & fixed corruption badge
+    this.drawBoss(ctx, state.boss, state.energyPenalty, time);
 
-    // 7. Top Launcher Turret
+    // 7. Top Launcher Turret (clean — no corruption text clutter!)
     this.drawLauncher(
       ctx,
       state.aimAngle,
       state.launcherRecoil,
       state.phase === 'AIMING',
       state.ballsReady,
-      state.energyPenalty,
+      state.overdriveActive,
       time
     );
 
-    // 8. Additive glow layer: ball trails, lasers, lightning, peg pops, shockwaves, particles
+    // 8. Additive glow layer: trails, lasers, lightning, peg pops, shockwaves, flying shards, particles
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     this.drawBallTrails(ctx, state.balls);
@@ -107,6 +131,7 @@ export class Renderer {
     this.drawLightning(ctx, effects);
     this.drawPegPops(ctx, effects);
     this.drawShockwaves(ctx, effects);
+    this.drawFlyingShards(ctx, effects);
     this.drawParticles(ctx, effects);
     ctx.restore();
 
@@ -120,13 +145,13 @@ export class Renderer {
 
     // 11. Live turn wing gauges
     if (state.phase === 'DROPPING' && state.turnDamage > 0) {
-      this.drawLiveTurnCounter(ctx, state.turnDamage, state.turnCombo);
+      this.drawLiveTurnCounter(ctx, state.turnDamage, state.turnCombo, state.overdriveActive);
     }
 
-    // 12. Floating damage numbers
+    // 12. Floating damage & deduplicated pop numbers
     this.drawFloatingNumbers(ctx, effects);
 
-    // 13. Subtle screen flash on mega hits / boss attack
+    // 13. Subtle screen flash on mega hits / boss attack / Overdrive
     if (effects.screenFlash > 0.005) {
       ctx.fillStyle = hexToRgba(effects.screenFlashColor, effects.screenFlash);
       ctx.fillRect(-20, -20, BOARD_W + 40, BOARD_H + 40);
@@ -140,45 +165,53 @@ export class Renderer {
     time: number,
     pulse: number,
     pulseColor: string,
-    bossAccent: string
+    bossAccent: string,
+    overdriveActive: boolean
   ): void {
-    // Subtle radial spotlight behind boss
+    const odBeat = overdriveActive ? 0.5 + 0.5 * Math.sin(time * 7.5) : 0;
+    const odColor = odBeat > 0.5 ? COLORS.gold : COLORS.magenta;
+    const effPulse = overdriveActive ? Math.max(pulse, 0.35 + odBeat * 0.38) : pulse;
+    const effColor = overdriveActive ? odColor : pulseColor;
+
+    // Subtle radial spotlight behind boss & center
     const grad = ctx.createRadialGradient(
       BOARD_W * 0.5,
-      145,
+      165,
       10,
       BOARD_W * 0.5,
-      200,
-      360
+      240,
+      390
     );
-    grad.addColorStop(0, hexToRgba(bossAccent, 0.1 + pulse * 0.14));
-    grad.addColorStop(0.55, hexToRgba(pulseColor, 0.03 + pulse * 0.06));
+    grad.addColorStop(
+      0,
+      hexToRgba(overdriveActive ? odColor : bossAccent, 0.1 + effPulse * 0.16)
+    );
+    grad.addColorStop(0.55, hexToRgba(effColor, 0.03 + effPulse * 0.08));
     grad.addColorStop(1, 'rgba(7, 7, 13, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, BOARD_W, BOARD_H);
 
-    // Precision grid that breathes and pulses with damage
+    // Precision grid that breathes and pulses with damage / Overdrive
     const cell = 30;
-    const baseAlpha = 0.055 + pulse * 0.16;
-    const strokeCol = pulse > 0.12 ? pulseColor : '#3a4b78';
+    const baseAlpha = 0.055 + effPulse * 0.18;
+    const strokeCol = effPulse > 0.12 ? effColor : '#3a4b78';
     ctx.strokeStyle = hexToRgba(strokeCol, baseAlpha);
-    ctx.lineWidth = pulse > 0.25 ? 1.2 : 0.85;
+    ctx.lineWidth = effPulse > 0.25 ? 1.2 : 0.85;
 
     ctx.beginPath();
     for (let x = PLAY_LEFT; x <= PLAY_RIGHT; x += cell) {
       ctx.moveTo(x, PLAY_TOP);
       ctx.lineTo(x, PLAY_BOTTOM);
     }
-    const yDrift = (time * 8) % cell;
+    const yDrift = (time * (overdriveActive ? 22 : 8)) % cell;
     for (let y = PLAY_TOP + yDrift; y <= PLAY_BOTTOM; y += cell) {
       ctx.moveTo(PLAY_LEFT, y);
       ctx.lineTo(PLAY_RIGHT, y);
     }
     ctx.stroke();
 
-    // Subtle intersection dots on pulse
-    if (pulse > 0.18) {
-      ctx.fillStyle = hexToRgba(pulseColor, pulse * 0.32);
+    if (effPulse > 0.18) {
+      ctx.fillStyle = hexToRgba(effColor, effPulse * 0.34);
       for (let x = PLAY_LEFT; x <= PLAY_RIGHT; x += cell * 2) {
         for (let y = PLAY_TOP + yDrift; y <= PLAY_BOTTOM; y += cell * 2) {
           ctx.fillRect(x - 1, y - 1, 2, 2);
@@ -187,29 +220,69 @@ export class Renderer {
     }
   }
 
+  private drawVortexField(ctx: CanvasRenderingContext2D, time: number): void {
+    const cx = BOARD_W * 0.5;
+    const cy = (PEG_FIELD_TOP + PEG_FIELD_BOTTOM) * 0.5;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(time * 0.65);
+
+    const grad = ctx.createRadialGradient(0, 0, 8, 0, 0, 140);
+    grad.addColorStop(0, 'rgba(255, 30, 77, 0.12)');
+    grad.addColorStop(0.55, 'rgba(180, 76, 255, 0.05)');
+    grad.addColorStop(1, 'rgba(7, 7, 13, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 140, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle concentric vortex arcs
+    ctx.strokeStyle = 'rgba(255, 30, 77, 0.16)';
+    ctx.lineWidth = 1.2;
+    for (let r = 34; r <= 118; r += 28) {
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 0.65);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, r, Math.PI, Math.PI * 1.65);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   private drawComboWatermark(
     ctx: CanvasRenderingContext2D,
     combo: number,
     comboPulse: number,
-    time: number
+    time: number,
+    overdriveActive: boolean
   ): void {
     const cx = BOARD_W * 0.5;
     const cy = (PEG_FIELD_TOP + PEG_FIELD_BOTTOM) * 0.5;
 
+    const odShift = overdriveActive ? (Math.sin(time * 8) > 0 ? COLORS.gold : COLORS.magenta) : null;
     const color =
-      combo >= 50
+      odShift ??
+      (combo >= 50
         ? COLORS.gold
         : combo >= 25
           ? COLORS.magenta
           : combo >= 10
             ? COLORS.yellow
-            : COLORS.cyan;
+            : COLORS.cyan);
 
-    const baseAlpha =
-      combo >= 50 ? 0.22 : combo >= 25 ? 0.17 : combo >= 10 ? 0.14 : 0.11;
-    const alpha = Math.min(0.32, baseAlpha + comboPulse * 0.12);
-    const breath = 1 + Math.sin(time * 6) * 0.015;
-    const scale = (1 + comboPulse * 0.18) * breath;
+    const baseAlpha = overdriveActive
+      ? 0.24
+      : combo >= 50
+        ? 0.22
+        : combo >= 25
+          ? 0.17
+          : combo >= 10
+            ? 0.14
+            : 0.11;
+    const alpha = Math.min(0.36, baseAlpha + comboPulse * 0.14);
+    const breath = 1 + Math.sin(time * (overdriveActive ? 10 : 6)) * 0.02;
+    const scale = (1 + comboPulse * 0.2) * breath;
 
     ctx.save();
     ctx.translate(cx, cy);
@@ -217,47 +290,115 @@ export class Renderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    // Subtle radial halo behind giant combo watermark at higher combos
-    if (combo >= 10) {
-      const halo = ctx.createRadialGradient(0, 0, 12, 0, 0, 155);
-      halo.addColorStop(0, hexToRgba(color, alpha * 0.5));
+    if (combo >= 10 || overdriveActive) {
+      const halo = ctx.createRadialGradient(0, 0, 12, 0, 0, 165);
+      halo.addColorStop(0, hexToRgba(color, alpha * 0.55));
       halo.addColorStop(1, 'rgba(7, 7, 13, 0)');
       ctx.fillStyle = halo;
       ctx.beginPath();
-      ctx.arc(0, 0, 155, 0, Math.PI * 2);
+      ctx.arc(0, 0, 165, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    ctx.font = '800 18px "Orbitron", "JetBrains Mono", monospace';
-    ctx.fillStyle = hexToRgba(color, alpha * 0.85);
-    ctx.fillText('COMBO', 0, -48);
+    ctx.font = '800 17px "Orbitron", "JetBrains Mono", monospace';
+    ctx.fillStyle = hexToRgba(color, alpha * 0.9);
+    ctx.fillText(overdriveActive ? 'OVERDRIVE COMBO' : 'COMBO', 0, -48);
 
-    const numSize = combo >= 100 ? 78 : combo >= 25 ? 92 : 84;
+    const numSize = combo >= 100 ? 78 : combo >= 25 || overdriveActive ? 94 : 84;
     ctx.font = `900 ${numSize}px "Orbitron", "JetBrains Mono", monospace`;
     ctx.fillStyle = hexToRgba(color, alpha);
     ctx.shadowColor = color;
-    ctx.shadowBlur = combo >= 25 ? 28 : 16;
+    ctx.shadowBlur = combo >= 25 || overdriveActive ? 30 : 16;
     ctx.fillText(`x${combo}`, 0, 12);
 
     ctx.restore();
   }
 
-  private drawArenaFrame(ctx: CanvasRenderingContext2D, accent: string, pulse: number): void {
+  private drawArenaFrame(
+    ctx: CanvasRenderingContext2D,
+    accent: string,
+    pulse: number,
+    overdriveCharge: number,
+    overdriveActive: boolean,
+    time: number
+  ): void {
     ctx.save();
-    ctx.strokeStyle = hexToRgba(accent, 0.28 + pulse * 0.35);
-    ctx.lineWidth = 1.5;
 
-    // Left & right crisp arcade rails
+    const railTop = PLAY_TOP + 12;
+    const railBottom = SLOT_BOTTOM;
+    const railHeight = railBottom - railTop;
+
+    const odPulse = 0.5 + 0.5 * Math.sin(time * 9);
+    const frameColor = overdriveActive
+      ? odPulse > 0.5
+        ? COLORS.gold
+        : COLORS.magenta
+      : accent;
+
+    // Base structural side rails
+    ctx.strokeStyle = hexToRgba(frameColor, overdriveActive ? 0.45 + odPulse * 0.4 : 0.24 + pulse * 0.3);
+    ctx.lineWidth = overdriveActive ? 2.5 : 1.5;
+
     ctx.beginPath();
-    ctx.moveTo(PLAY_LEFT, PLAY_TOP + 12);
-    ctx.lineTo(PLAY_LEFT, SLOT_BOTTOM);
-    ctx.moveTo(PLAY_RIGHT, PLAY_TOP + 12);
-    ctx.lineTo(PLAY_RIGHT, SLOT_BOTTOM);
+    ctx.moveTo(PLAY_LEFT, railTop);
+    ctx.lineTo(PLAY_LEFT, railBottom);
+    ctx.moveTo(PLAY_RIGHT, railTop);
+    ctx.lineTo(PLAY_RIGHT, railBottom);
     ctx.stroke();
 
-    // Corner brackets
+    // Integrated luminous OVERDRIVE edge bar rising symmetrically up both side rails
+    const pct = overdriveActive ? 1 : Math.max(0, Math.min(1, overdriveCharge / 100));
+    if (pct > 0.005) {
+      const fillH = railHeight * pct;
+      const fillTop = railBottom - fillH;
+      const odBarColor = overdriveActive
+        ? odPulse > 0.5
+          ? COLORS.gold
+          : COLORS.magenta
+        : pct >= 0.75
+          ? COLORS.gold
+          : pct >= 0.4
+            ? COLORS.magenta
+            : COLORS.cyan;
+
+      ctx.save();
+      ctx.strokeStyle = odBarColor;
+      ctx.lineWidth = overdriveActive ? 4 : 3;
+      ctx.lineCap = 'round';
+      ctx.shadowColor = odBarColor;
+      ctx.shadowBlur = overdriveActive ? 16 : 9;
+
+      ctx.beginPath();
+      ctx.moveTo(PLAY_LEFT, railBottom);
+      ctx.lineTo(PLAY_LEFT, fillTop);
+      ctx.moveTo(PLAY_RIGHT, railBottom);
+      ctx.lineTo(PLAY_RIGHT, fillTop);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Discreet integrated OVERDRIVE status pill along left rail margin (cleanly clear of boss bar)
+    if (overdriveActive || overdriveCharge > 0) {
+      ctx.save();
+      ctx.font = '800 8px "Orbitron", "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = overdriveActive
+        ? odPulse > 0.5
+          ? COLORS.gold
+          : COLORS.magenta
+        : 'rgba(0, 245, 255, 0.72)';
+      ctx.fillText(
+        overdriveActive ? '⚡ OVERDRIVE' : `OD ${Math.round(overdriveCharge)}%`,
+        PLAY_LEFT + 7,
+        PLAY_TOP + 22
+      );
+      ctx.restore();
+    }
+
+    // Crisp corner brackets
     const b = 12;
-    ctx.strokeStyle = hexToRgba(COLORS.cyan, 0.55);
+    ctx.strokeStyle = hexToRgba(overdriveActive ? COLORS.gold : COLORS.cyan, 0.65);
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(PLAY_LEFT, PLAY_TOP + b);
@@ -270,7 +411,12 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawBoss(ctx: CanvasRenderingContext2D, boss: BossState, time: number): void {
+  private drawBoss(
+    ctx: CanvasRenderingContext2D,
+    boss: BossState,
+    energyPenalty: number,
+    time: number
+  ): void {
     ctx.save();
 
     const scale = 1 + boss.scaleKick * 0.18;
@@ -282,7 +428,10 @@ export class Renderer {
 
     // Outer ambient glow halo
     const aura = ctx.createRadialGradient(0, 0, r * 0.4, 0, 0, r * 1.9);
-    aura.addColorStop(0, hexToRgba(isFlashing ? COLORS.white : boss.accentColor, isFlashing ? 0.55 : 0.28));
+    aura.addColorStop(
+      0,
+      hexToRgba(isFlashing ? COLORS.white : boss.accentColor, isFlashing ? 0.55 : 0.28)
+    );
     aura.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = aura;
     ctx.beginPath();
@@ -294,10 +443,10 @@ export class Renderer {
       ctx.save();
       ctx.rotate(-time * 0.8);
       ctx.strokeStyle = hexToRgba(COLORS.shield, 0.85);
-      ctx.lineWidth = 3;
-      ctx.setLineDash([12, 6]);
+      ctx.lineWidth = 2.8;
+      ctx.setLineDash([10, 5]);
       ctx.beginPath();
-      ctx.arc(0, 0, r + 10, 0, Math.PI * 2);
+      ctx.arc(0, 0, r + 9, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
@@ -306,9 +455,9 @@ export class Renderer {
     ctx.save();
     ctx.rotate(boss.rotation);
     this.traceBossShape(ctx, boss.shape, r);
-    ctx.fillStyle = isFlashing ? '#ffffff' : hexToRgba(boss.accentColor, 0.16);
+    ctx.fillStyle = isFlashing ? '#ffffff' : hexToRgba(boss.accentColor, 0.18);
     ctx.fill();
-    ctx.lineWidth = isFlashing ? 3.5 : 2.6;
+    ctx.lineWidth = isFlashing ? 3.5 : boss.isElite ? 3 : 2.5;
     ctx.strokeStyle = isFlashing ? '#ffffff' : boss.accentColor;
     ctx.shadowColor = isFlashing ? '#ffffff' : boss.accentColor;
     ctx.shadowBlur = isFlashing ? 24 : 14;
@@ -345,25 +494,69 @@ export class Renderer {
     ctx.arc(0, 0, r * 0.09, 0, Math.PI * 2);
     ctx.fill();
 
+    // Hexa-Centinela 2 orbital mini-shields (+50% charge bounce!)
+    if (boss.orbitalShields.length > 0) {
+      // Faint orbit path ring
+      ctx.strokeStyle = 'rgba(0, 245, 255, 0.14)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      ctx.arc(0, 0, boss.orbitalShields[0].orbitRadius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (let i = 0; i < boss.orbitalShields.length; i++) {
+        const sh = boss.orbitalShields[i];
+        const sx = Math.cos(sh.angle) * sh.orbitRadius;
+        const sy = Math.sin(sh.angle) * sh.orbitRadius;
+        const shFlash = sh.hitFlash > 0.05;
+        const shCol = shFlash ? '#ffffff' : COLORS.gold;
+
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate(sh.angle + Math.PI / 2);
+
+        ctx.fillStyle = hexToRgba(shCol, shFlash ? 0.95 : 0.28);
+        ctx.strokeStyle = shCol;
+        ctx.lineWidth = 2.2;
+        ctx.shadowColor = shCol;
+        ctx.shadowBlur = shFlash ? 18 : 10;
+
+        // Sleek geometric mini-shield capsule
+        roundRect(ctx, -12, -5.5, 24, 11, 5);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-4, -1.5, 8, 3);
+        ctx.restore();
+      }
+    }
+
     ctx.restore();
 
-    // Integrated boss HP & Shield readout directly below core wings (diegetic)
-    this.drawBossBars(ctx, boss, time);
+    // Integrated boss HP, ability label & fixed corruption badge
+    this.drawBossBars(ctx, boss, energyPenalty, time);
   }
 
-  private drawBossBars(ctx: CanvasRenderingContext2D, boss: BossState, time: number): void {
-    const barW = 248;
-    const barH = 9;
+  private drawBossBars(
+    ctx: CanvasRenderingContext2D,
+    boss: BossState,
+    energyPenalty: number,
+    time: number
+  ): void {
+    const barW = 212;
+    const barH = 8;
     const bx = BOARD_W / 2 - barW / 2;
-    const by = 66;
+    const by = 62;
 
-    // Boss Name & Attack Countdown
     ctx.save();
     ctx.font = '700 10px "Orbitron", "JetBrains Mono", monospace';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.fillStyle = hexToRgba(boss.accentColor, 0.95);
-    ctx.fillText(`W${boss.wave} · ${boss.name}`, bx, by - 9);
+    ctx.fillStyle = hexToRgba(boss.accentColor, 0.96);
+    const elitePrefix = boss.isElite ? '★ ' : '';
+    ctx.fillText(`${elitePrefix}W${boss.wave} · ${boss.name}`, bx, by - 8);
 
     const urgent = boss.turnsToAttack <= 1;
     const pulse = urgent ? 0.65 + 0.35 * Math.sin(time * 12) : 1;
@@ -373,7 +566,7 @@ export class Renderer {
     ctx.fillText(
       urgent ? `¡ATAQUE EN 1T!` : `ATAQUE: ${boss.turnsToAttack}T`,
       bx + barW,
-      by - 9
+      by - 8
     );
 
     // HP Bar Track
@@ -392,22 +585,47 @@ export class Renderer {
     }
 
     // Shield overlay bar if present
+    let nextY = by + barH + 9;
     if (boss.maxShield > 0 && boss.shield > 0) {
       const shPct = Math.max(0, Math.min(1, boss.shield / boss.maxShield));
       ctx.fillStyle = COLORS.shield;
-      roundRect(ctx, bx, by + barH + 3, Math.max(4, barW * shPct), 4, 2);
+      roundRect(ctx, bx, by + barH + 2, Math.max(4, barW * shPct), 3.5, 2);
       ctx.fill();
+      nextY = by + barH + 12;
     }
 
-    // Crisp numeric HP center readout with clean gap above boss geometry
-    ctx.font = '800 10px "JetBrains Mono", monospace';
+    // Crisp numeric HP center readout
+    ctx.font = '800 9.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#ffffff';
     const hpText =
       boss.shield > 0
         ? `${formatNumber(boss.hp)}  [🛡 ${formatNumber(boss.shield)}]`
         : `${formatNumber(boss.hp)} / ${formatNumber(boss.maxHp)}`;
-    ctx.fillText(hpText, BOARD_W / 2, by + barH + (boss.shield > 0 ? 15 : 10));
+    ctx.fillText(hpText, BOARD_W / 2, nextY);
+
+    // Short Boss Ability tag OR fixed Corrupted Penalty pill directly below HP readout
+    const subY = nextY + 12;
+    if (energyPenalty > 0) {
+      const pillText = `⚠ CORRUPCIÓN -${Math.round(energyPenalty * 100)}% DAÑO`;
+      const pillW = 166;
+      const pillH = 14;
+      ctx.fillStyle = 'rgba(255, 30, 77, 0.22)';
+      ctx.strokeStyle = 'rgba(255, 30, 77, 0.72)';
+      ctx.lineWidth = 1;
+      roundRect(ctx, BOARD_W / 2 - pillW / 2, subY - pillH / 2, pillW, pillH, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '800 8.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#ff6b8b';
+      ctx.fillText(pillText, BOARD_W / 2, subY + 0.5);
+    } else {
+      ctx.font = '700 8px "JetBrains Mono", monospace';
+      ctx.fillStyle = hexToRgba(boss.accentColor, 0.76);
+      ctx.fillText(boss.abilityLabel, BOARD_W / 2, subY);
+    }
+
     ctx.restore();
   }
 
@@ -481,14 +699,16 @@ export class Renderer {
     recoil: number,
     isAimPhase: boolean,
     ballsReady: number,
-    energyPenalty: number,
+    overdriveActive: boolean,
     time: number
   ): void {
     ctx.save();
     ctx.translate(LAUNCHER_X, LAUNCHER_Y);
 
+    const accent = overdriveActive ? COLORS.gold : COLORS.cyan;
+
     // Subtle mounting arc
-    ctx.strokeStyle = 'rgba(0, 245, 255, 0.22)';
+    ctx.strokeStyle = hexToRgba(accent, 0.24);
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.arc(0, 0, 22, 0.15 * Math.PI, 0.85 * Math.PI);
@@ -500,18 +720,16 @@ export class Renderer {
     const kick = recoil * 6;
     ctx.translate(0, -kick);
 
-    const barrelCol = energyPenalty > 0 ? COLORS.red : COLORS.cyan;
     ctx.fillStyle = '#0d1324';
-    ctx.strokeStyle = barrelCol;
+    ctx.strokeStyle = accent;
     ctx.lineWidth = 2;
-    ctx.shadowColor = barrelCol;
-    ctx.shadowBlur = isAimPhase ? 12 : 6;
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = isAimPhase || overdriveActive ? 14 : 6;
 
     roundRect(ctx, -7, -2, 14, 24, 4);
     ctx.fill();
     ctx.stroke();
 
-    // Muzzle glowing tip
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(-3.5, 17, 7, 3);
     ctx.restore();
@@ -519,30 +737,24 @@ export class Renderer {
     // Central emitter hub
     const hubPulse = 0.7 + 0.3 * Math.sin(time * 6);
     ctx.fillStyle = '#0d1324';
-    ctx.strokeStyle = COLORS.cyan;
+    ctx.strokeStyle = accent;
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(0, 0, 12, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = hexToRgba(COLORS.cyan, hubPulse);
+    ctx.fillStyle = hexToRgba(accent, hubPulse);
     ctx.beginPath();
     ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Balls count pill tucked neatly beside launcher
-    ctx.font = '800 10px "JetBrains Mono", monospace';
+    // Clean ammo badge beside launcher (never cluttered with corruption text)
+    ctx.font = '800 10.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = COLORS.cyan;
+    ctx.fillStyle = accent;
     ctx.fillText(`×${ballsReady}`, 20, 0);
-
-    if (energyPenalty > 0) {
-      ctx.textAlign = 'right';
-      ctx.fillStyle = COLORS.red;
-      ctx.fillText(`-${Math.round(energyPenalty * 100)}% CORR`, -20, 0);
-    }
 
     ctx.restore();
   }
@@ -623,14 +835,12 @@ export class Renderer {
         }
         case 'bomb': {
           const col = flash ? '#ffffff' : COLORS.orange;
-          // Outer pulsing hazard halo
           ctx.strokeStyle = hexToRgba(COLORS.orange, 0.22 + pulse * 0.25);
           ctx.lineWidth = 1.5;
           ctx.beginPath();
           ctx.arc(0, 0, r + 3 + pulse * 2.5, 0, Math.PI * 2);
           ctx.stroke();
 
-          // Octagon bomb body
           ctx.fillStyle = hexToRgba(col, flash ? 0.95 : 0.26);
           ctx.strokeStyle = col;
           ctx.lineWidth = 2.2;
@@ -640,7 +850,6 @@ export class Renderer {
           ctx.fill();
           ctx.stroke();
 
-          // Hot inner core
           ctx.fillStyle = COLORS.yellow;
           drawPolygon(ctx, 4, r * 0.45);
           ctx.fill();
@@ -648,16 +857,33 @@ export class Renderer {
         }
         case 'divider': {
           const col = flash ? '#ffffff' : COLORS.green;
-          ctx.fillStyle = hexToRgba(col, flash ? 0.95 : 0.22);
+
+          // 3-segment visible charge ring around the x2 portal!
+          const maxCharges = Math.max(1, peg.maxHp);
+          const ringR = r + 4.2;
+          const gap = 0.24;
+          const segSpan = (Math.PI * 2) / maxCharges - gap;
+          for (let c = 0; c < maxCharges; c++) {
+            const startA = -Math.PI / 2 + c * ((Math.PI * 2) / maxCharges) + gap * 0.5;
+            const active = c < peg.hp;
+            ctx.strokeStyle = active
+              ? hexToRgba(COLORS.green, 0.95)
+              : 'rgba(0, 255, 136, 0.16)';
+            ctx.lineWidth = active ? 2.2 : 1.3;
+            ctx.beginPath();
+            ctx.arc(0, 0, ringR, startA, startA + segSpan);
+            ctx.stroke();
+          }
+
+          ctx.fillStyle = hexToRgba(col, flash ? 0.95 : 0.24);
           ctx.strokeStyle = col;
-          ctx.lineWidth = 2.2;
+          ctx.lineWidth = 2.1;
           ctx.shadowColor = col;
           ctx.shadowBlur = 13;
 
-          // Diamond portal frame
           ctx.save();
           ctx.rotate(Math.PI / 4);
-          const s = r * 1.48;
+          const s = r * 1.42;
           roundRect(ctx, -s / 2, -s / 2, s, s, 3.5);
           ctx.fill();
           ctx.stroke();
@@ -666,10 +892,25 @@ export class Renderer {
           // Crisp x2 label
           ctx.shadowBlur = 0;
           ctx.fillStyle = '#ffffff';
-          ctx.font = '800 9px "JetBrains Mono", monospace';
+          ctx.font = '800 8.5px "JetBrains Mono", monospace';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText('x2', 0, 0.5);
+
+          // Tiny remaining charge count badge (3 / 2 / 1)
+          const bx = r * 0.92;
+          const by = r * 0.85;
+          ctx.fillStyle = '#07070d';
+          ctx.strokeStyle = COLORS.green;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(bx, by, 5.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = COLORS.green;
+          ctx.font = '900 7.5px "JetBrains Mono", monospace';
+          ctx.fillText(String(peg.hp), bx, by + 0.5);
           break;
         }
         case 'electric': {
@@ -683,7 +924,6 @@ export class Renderer {
           ctx.fill();
           ctx.stroke();
 
-          // Lightning bolt glyph
           ctx.shadowBlur = 0;
           ctx.strokeStyle = '#ffffff';
           ctx.lineWidth = 1.8;
@@ -697,7 +937,6 @@ export class Renderer {
         }
         case 'corrupted': {
           const col = flash ? '#ffffff' : COLORS.red;
-          // Danger ring
           ctx.strokeStyle = hexToRgba(COLORS.red, 0.25 + pulse * 0.45);
           ctx.lineWidth = 1.4;
           ctx.beginPath();
@@ -711,7 +950,6 @@ export class Renderer {
           ctx.shadowColor = col;
           ctx.shadowBlur = 14;
 
-          // Jagged corrupted star
           ctx.beginPath();
           for (let k = 0; k < 10; k++) {
             const a = (k / 10) * Math.PI * 2;
@@ -725,7 +963,6 @@ export class Renderer {
           ctx.fill();
           ctx.stroke();
 
-          // Dark eye + HP pip if armored
           ctx.fillStyle = peg.hp > 1 ? '#ffffff' : '#18050b';
           ctx.beginPath();
           ctx.arc(0, 0, r * 0.28, 0, Math.PI * 2);
@@ -741,7 +978,8 @@ export class Renderer {
   private drawCollectorSlots(
     ctx: CanvasRenderingContext2D,
     slots: CollectorSlot[],
-    time: number
+    time: number,
+    overdriveActive: boolean
   ): void {
     const h = SLOT_BOTTOM - SLOT_TOP;
 
@@ -755,40 +993,39 @@ export class Renderer {
 
       ctx.save();
 
-      const glowAlpha = 0.14 + slot.flash * 0.55;
+      const glowAlpha = (overdriveActive ? 0.24 : 0.14) + slot.flash * 0.55;
       const grad = ctx.createLinearGradient(sx, sy, sx, sy + sh);
       grad.addColorStop(0, hexToRgba(slot.color, glowAlpha));
-      grad.addColorStop(1, hexToRgba(slot.color, 0.04));
+      grad.addColorStop(1, hexToRgba(slot.color, 0.05));
 
       ctx.fillStyle = grad;
       roundRect(ctx, sx, sy, sw, sh, 7);
       ctx.fill();
 
-      // Top bright neon lip
-      ctx.strokeStyle = hexToRgba(slot.color, 0.65 + slot.flash * 0.35);
-      ctx.lineWidth = slot.kind === 'rebound' || slot.multiplier >= 5 ? 2.2 : 1.5;
+      ctx.strokeStyle = hexToRgba(slot.color, 0.7 + slot.flash * 0.3);
+      ctx.lineWidth = overdriveActive || slot.kind === 'rebound' || slot.multiplier >= 5 ? 2.2 : 1.5;
       ctx.shadowColor = slot.color;
-      ctx.shadowBlur = slot.flash > 0.1 ? 18 : 8;
+      ctx.shadowBlur = slot.flash > 0.1 || overdriveActive ? 16 : 8;
       roundRect(ctx, sx, sy, sw, sh, 7);
       ctx.stroke();
 
-      // Slot label
       ctx.shadowBlur = 0;
       ctx.fillStyle = slot.flash > 0.2 ? '#ffffff' : slot.color;
       ctx.font =
         slot.kind === 'rebound'
           ? '800 11px "Orbitron", "JetBrains Mono", monospace'
-          : '900 16px "Orbitron", "JetBrains Mono", monospace';
+          : slot.multiplier >= 10
+            ? '900 15px "Orbitron", "JetBrains Mono", monospace'
+            : '900 16px "Orbitron", "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(slot.label, sx + sw / 2, sy + sh / 2 + (slot.kind === 'rebound' ? 5 : 0));
 
-      // Upward chevron icon on REBOTE slot
       if (slot.kind === 'rebound') {
         const bob = Math.sin(time * 7) * 2.5;
         const cx = sx + sw / 2;
         const cy = sy + 16 + bob;
-        ctx.strokeStyle = COLORS.green;
+        ctx.strokeStyle = slot.color;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(cx - 7, cy + 4);
@@ -800,15 +1037,14 @@ export class Renderer {
       ctx.restore();
     }
 
-    // Rounded neon divider pins between slots
     for (let i = 1; i < slots.length; i++) {
       const px = slots[i].x;
       const py = SLOT_TOP + 2;
       ctx.save();
       ctx.fillStyle = '#0f172a';
-      ctx.strokeStyle = COLORS.cyan;
+      ctx.strokeStyle = overdriveActive ? COLORS.gold : COLORS.cyan;
       ctx.lineWidth = 2;
-      ctx.shadowColor = COLORS.cyan;
+      ctx.shadowColor = overdriveActive ? COLORS.gold : COLORS.cyan;
       ctx.shadowBlur = 8;
       ctx.beginPath();
       ctx.arc(px, py, DIVIDER_PIN_RADIUS, 0, Math.PI * 2);
@@ -848,7 +1084,6 @@ export class Renderer {
       ctx.translate(b.x, b.y);
 
       if (b.isSupernova) {
-        // Golden Supernova Orb (merged overflow balls -> mega power)
         const pulse = 1 + Math.sin(time * 18) * 0.12;
         const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, b.radius * 2.4 * pulse);
         glow.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
@@ -870,7 +1105,6 @@ export class Renderer {
         ctx.arc(0, 0, b.radius * 0.65, 0, Math.PI * 2);
         ctx.fill();
       } else if (b.isHeavy) {
-        // Heavy Titan Sphere
         ctx.fillStyle = COLORS.orange;
         ctx.shadowColor = COLORS.orange;
         ctx.shadowBlur = 14;
@@ -889,7 +1123,6 @@ export class Renderer {
         ctx.arc(0, 0, b.radius * 0.32, 0, Math.PI * 2);
         ctx.fill();
       } else {
-        // Standard / Charged Neon Orb
         ctx.fillStyle = b.color;
         ctx.shadowColor = b.color;
         ctx.shadowBlur = 10;
@@ -912,7 +1145,6 @@ export class Renderer {
       const l = effects.lasers[i];
       const alpha = Math.max(0, l.life / l.maxLife);
 
-      // Outer neon beam
       ctx.strokeStyle = hexToRgba(l.color, alpha * 0.78);
       ctx.lineWidth = l.width * (0.6 + alpha * 1.1);
       ctx.lineCap = 'round';
@@ -921,7 +1153,6 @@ export class Renderer {
       ctx.lineTo(l.x2, l.y2);
       ctx.stroke();
 
-      // Inner white-hot core
       ctx.strokeStyle = hexToRgba('#ffffff', alpha * 0.95);
       ctx.lineWidth = Math.max(1.5, l.width * 0.34 * alpha);
       ctx.beginPath();
@@ -959,7 +1190,6 @@ export class Renderer {
     for (let i = 0; i < effects.pegPops.length; i++) {
       const pop = effects.pegPops[i];
       const progress = 1 - pop.life / pop.maxLife;
-      // Elastic squash-to-1.45 pop curve before vanishing
       const scale =
         progress < 0.35
           ? 0.8 + (progress / 0.35) * 0.65
@@ -992,6 +1222,28 @@ export class Renderer {
     }
   }
 
+  private drawFlyingShards(ctx: CanvasRenderingContext2D, effects: EffectsEngine): void {
+    for (let i = 0; i < effects.flyingShards.length; i++) {
+      const sh = effects.flyingShards[i];
+      if (sh.delay > 0) continue;
+      const s = 7;
+
+      ctx.fillStyle = 'rgba(0, 245, 255, 0.92)';
+      ctx.beginPath();
+      ctx.moveTo(sh.x, sh.y - s);
+      ctx.lineTo(sh.x + s * 0.72, sh.y);
+      ctx.lineTo(sh.x, sh.y + s);
+      ctx.lineTo(sh.x - s * 0.72, sh.y);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(sh.x, sh.y, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
   private drawThumbControls(
     ctx: CanvasRenderingContext2D,
     isCancelled: boolean,
@@ -1001,7 +1253,6 @@ export class Renderer {
   ): void {
     ctx.save();
 
-    // Bottom extreme cancel strip feedback
     const cancelTop = AIM_CANCEL_Y;
     const cancelH = BOARD_H - cancelTop;
     const pulse = 0.72 + 0.28 * Math.sin(time * 12);
@@ -1012,7 +1263,6 @@ export class Renderer {
     ctx.fillStyle = grad;
     ctx.fillRect(PLAY_LEFT, cancelTop, PLAY_RIGHT - PLAY_LEFT, cancelH);
 
-    // Cancel hairline border
     ctx.strokeStyle = hexToRgba(COLORS.red, isCancelled ? 0.95 * pulse : 0.34);
     ctx.lineWidth = isCancelled ? 2 : 1;
     ctx.setLineDash(isCancelled ? [] : [6, 6]);
@@ -1022,7 +1272,6 @@ export class Renderer {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Crisp cancel label
     ctx.font = '800 10px "Orbitron", "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -1033,7 +1282,6 @@ export class Renderer {
       cancelTop + cancelH * 0.52
     );
 
-    // Subtle thumb-anchor ring when steering from lower half
     if (thumbMode && thumbPointer && !isCancelled) {
       const tx = Math.max(PLAY_LEFT + 18, Math.min(PLAY_RIGHT - 18, thumbPointer.x));
       const ty = Math.min(cancelTop - 16, thumbPointer.y);
@@ -1095,13 +1343,15 @@ export class Renderer {
   private drawLiveTurnCounter(
     ctx: CanvasRenderingContext2D,
     turnDamage: number,
-    turnCombo: number
+    turnCombo: number,
+    overdriveActive: boolean
   ): void {
     ctx.save();
     ctx.textBaseline = 'middle';
 
-    const col =
-      turnDamage >= 10000
+    const col = overdriveActive
+      ? COLORS.gold
+      : turnDamage >= 10000
         ? COLORS.gold
         : turnDamage >= 1500
           ? COLORS.magenta
@@ -1113,26 +1363,26 @@ export class Renderer {
     ctx.textAlign = 'center';
     ctx.font = '700 8px "JetBrains Mono", monospace';
     ctx.fillStyle = 'rgba(206, 220, 250, 0.55)';
-    ctx.fillText('TURNO', 76, 128);
+    ctx.fillText('TURNO', 72, 138);
 
     ctx.font = '900 15px "Orbitron", "JetBrains Mono", monospace';
     ctx.fillStyle = hexToRgba(col, 0.96);
     ctx.shadowColor = col;
     ctx.shadowBlur = 10;
-    ctx.fillText(formatNumber(turnDamage), 76, 146);
+    ctx.fillText(formatNumber(turnDamage), 72, 156);
 
     // Right wing gauge: live combo multiplier
     if (turnCombo >= 3) {
       ctx.shadowBlur = 0;
       ctx.font = '700 8px "JetBrains Mono", monospace';
       ctx.fillStyle = 'rgba(206, 220, 250, 0.55)';
-      ctx.fillText('COMBO', BOARD_W - 76, 128);
+      ctx.fillText('COMBO', BOARD_W - 72, 138);
 
       ctx.font = '900 15px "Orbitron", "JetBrains Mono", monospace';
-      ctx.fillStyle = turnCombo >= 20 ? COLORS.gold : COLORS.cyan;
-      ctx.shadowColor = turnCombo >= 20 ? COLORS.gold : COLORS.cyan;
+      ctx.fillStyle = overdriveActive || turnCombo >= 20 ? COLORS.gold : COLORS.cyan;
+      ctx.shadowColor = overdriveActive || turnCombo >= 20 ? COLORS.gold : COLORS.cyan;
       ctx.shadowBlur = 10;
-      ctx.fillText(`${turnCombo}x`, BOARD_W - 76, 146);
+      ctx.fillText(`${turnCombo}x`, BOARD_W - 72, 156);
     }
     ctx.restore();
   }
@@ -1142,25 +1392,25 @@ export class Renderer {
       const fn = effects.numbers[i];
       const progress = 1 - fn.life / fn.maxLife;
       const pop = progress < 0.14 ? 0.65 + (progress / 0.14) * 0.55 : 1.0;
+      const stackBump = 1 + fn.popBump * 0.28;
       const alpha = progress > 0.68 ? Math.max(0, 1 - (progress - 0.68) / 0.32) : 1;
 
       ctx.save();
       ctx.translate(fn.x, fn.y);
-      ctx.scale(fn.scale * pop, fn.scale * pop);
+      ctx.scale(fn.scale * pop * stackBump, fn.scale * pop * stackBump);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
       const fontSize = fn.isCrit ? 19 : 15;
       ctx.font = `900 ${fontSize}px "Orbitron", "JetBrains Mono", monospace`;
 
-      // Crisp dark outline for instant readability over additive flashes
       ctx.lineWidth = 4;
       ctx.strokeStyle = hexToRgba('#07070d', alpha * 0.92);
       ctx.strokeText(fn.text, 0, 0);
 
       ctx.fillStyle = hexToRgba(fn.color, alpha);
       ctx.shadowColor = fn.color;
-      ctx.shadowBlur = fn.isCrit ? 14 : 6;
+      ctx.shadowBlur = fn.isCrit || fn.popBump > 0.1 ? 14 : 6;
       ctx.fillText(fn.text, 0, 0);
 
       if (fn.subtext) {
