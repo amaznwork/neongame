@@ -6,6 +6,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'mitosis',
     name: 'MITOSIS CUÁNTICA',
     desc: 'Cada 5 rebotes, una bola se divide en 2 clones (o carga Supernova).',
+    tag: 'CLON',
     rarity: 'ÉPICA',
     accent: COLORS.green,
   },
@@ -13,6 +14,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'chain_lightning',
     name: 'RAYO EN CADENA',
     desc: 'Las clavijas eléctricas encadenan +2 arcos; 22% de rayo en clavijas normales.',
+    tag: 'RAYO',
     rarity: 'RARA',
     accent: COLORS.violet,
   },
@@ -20,6 +22,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'double_bomb',
     name: 'BOMBAS DOBLES',
     desc: 'Las bombas detonan doble pulso con +35% de radio y daño masivo.',
+    tag: 'BOMBA',
     rarity: 'RARA',
     accent: COLORS.orange,
   },
@@ -27,6 +30,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'stacking_crit',
     name: 'CRÍTICO ACUMULABLE',
     desc: 'Cada rebote suma +7% prob. crítica y +18% daño crítico a esa bola.',
+    tag: 'CRÍTICO',
     rarity: 'ÉPICA',
     accent: COLORS.gold,
   },
@@ -34,6 +38,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'extra_balls',
     name: 'SALVA EXPANDIDA',
     desc: '+2 bolas adicionales en cada lanzamiento del turno.',
+    tag: 'SALVA',
     rarity: 'COMÚN',
     accent: COLORS.cyan,
   },
@@ -41,6 +46,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'boosted_x2',
     name: 'RANURAS SOBRECARGADAS',
     desc: 'Mejora todas las ranuras x2 en +1x (x3, x4...) y potencia x5 en +1x.',
+    tag: 'RANURA',
     rarity: 'RARA',
     accent: COLORS.magenta,
   },
@@ -48,6 +54,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'center_magnet',
     name: 'IMÁN DE SINGULARIDAD',
     desc: 'Atrae suavemente las bolas hacia el centro y la ranura x5.',
+    tag: 'CONTROL',
     rarity: 'COMÚN',
     accent: COLORS.cyan,
   },
@@ -55,6 +62,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'heavy_titan',
     name: 'ESFERA TITÁN',
     desc: 'La primera bola de cada ráfaga es pesada y detona ondas de choque al rebotar.',
+    tag: 'IMPACTO',
     rarity: 'ÉPICA',
     accent: COLORS.orange,
   },
@@ -62,6 +70,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'boss_aegis',
     name: 'ÉGIDA DEL NÚCLEO',
     desc: 'Al vencer un jefe, recuperas +1 vida y ganas +1 escudo temporal.',
+    tag: 'ESCUDO',
     rarity: 'COMÚN',
     accent: COLORS.shield,
   },
@@ -69,6 +78,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'ghost_orbs',
     name: 'ORBES FANTASMA',
     desc: '25% de probabilidad de atravesar clavijas activándolas sin frenar y +30% carga.',
+    tag: 'FASE',
     rarity: 'ÉPICA',
     accent: COLORS.violet,
   },
@@ -76,6 +86,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'pentatonic_resonance',
     name: 'RESONANCIA ARMÓNICA',
     desc: 'Cada 10 rebotes en el turno suma +25% al multiplicador global del disparo.',
+    tag: 'COMBO',
     rarity: 'RARA',
     accent: COLORS.yellow,
   },
@@ -83,6 +94,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'turbo_rebound',
     name: 'CATAPULTA TURBO',
     desc: 'La ranura REBOTE duplica el daño acumulado y lanza un rayo directo al jefe.',
+    tag: 'REBOTE',
     rarity: 'RARA',
     accent: COLORS.green,
   },
@@ -90,6 +102,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'neon_purifier',
     name: 'PURIFICADOR NEÓN',
     desc: 'Destruir clavijas corruptas dispara un rayo crítico al jefe (+180% daño).',
+    tag: 'PURGA',
     rarity: 'COMÚN',
     accent: COLORS.red,
   },
@@ -97,6 +110,7 @@ export const RELIC_CATALOG: RelicDef[] = [
     id: 'supernova_catalyst',
     name: 'CATALIZADOR SUPERNOVA',
     desc: 'Bolas con +400 carga y Orbes Supernova emiten plasma y hacen x1.8 daño láser.',
+    tag: 'NOVA',
     rarity: 'MÍTICA',
     accent: COLORS.gold,
   },
@@ -110,7 +124,12 @@ export const RELIC_BY_ID: Record<RelicId, RelicDef> = RELIC_CATALOG.reduce(
   {} as Record<RelicId, RelicDef>
 );
 
-export function rollRelicDraft(ownedCounts: Map<RelicId, number>, wave: number): RelicDef[] {
+export function rollRelicDraft(
+  ownedCounts: Map<RelicId, number>,
+  wave: number,
+  excludeIds: RelicId[] = []
+): RelicDef[] {
+  const excluded = new Set(excludeIds);
   const weighted: Array<{ relic: RelicDef; weight: number }> = RELIC_CATALOG.map((relic) => {
     const owned = ownedCounts.get(relic.id) ?? 0;
     let baseWeight =
@@ -119,12 +138,12 @@ export function rollRelicDraft(ownedCounts: Map<RelicId, number>, wave: number):
         : relic.rarity === 'RARA'
           ? 0.85
           : relic.rarity === 'ÉPICA'
-            ? 0.65
-            : 0.4 + Math.min(0.4, wave * 0.06);
+            ? 0.68
+            : 0.42 + Math.min(0.4, wave * 0.06);
 
-    // Avoid over-repeating capped utility relics like magnet
     if (relic.id === 'center_magnet' && owned >= 2) baseWeight *= 0.25;
     if (owned >= 3) baseWeight *= 0.45;
+    if (excluded.has(relic.id)) baseWeight *= 0.12;
     return { relic, weight: baseWeight };
   });
 

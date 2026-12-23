@@ -13,6 +13,7 @@ import {
   BALL_RADIUS,
   BOARD_H,
   BOARD_W,
+  BOSS_X,
   COLORS,
   FIXED_DT,
   LAUNCHER_X,
@@ -38,7 +39,10 @@ import {
   calculateShardsEarned,
   loadSave,
   persistSave,
+  selectOrUnlockTheme,
+  unlockWaveThemes,
 } from './Storage';
+import { getThemeDef } from './Themes';
 import type {
   Ball,
   BossState,
@@ -50,6 +54,7 @@ import type {
   RelicDef,
   RelicId,
   RunSummary,
+  ThemeId,
   UpgradeId,
   Vec2,
 } from './types';
@@ -98,6 +103,11 @@ export class GameController {
   private ownedRelics = new Map<RelicId, number>();
   private relicFlashUntil = new Map<RelicId, number>();
   private relicDraft: RelicDef[] = [];
+  private freeRerollsLeft = 1;
+  private draftVersion = 0;
+
+  // Attract Mode background demo timer on TITLE screen
+  private attractSpawnTimer = 0.25;
 
   // Domino Chain Reaction Queue (60ms beat +20% per chain)
   private pendingDetonations: PendingDetonation[] = [];
@@ -124,6 +134,7 @@ export class GameController {
   private turnCombo = 0;
   private turnDamage = 0;
   private bestTurnDamageRun = 0;
+  private bestSingleHitRun = 0;
   private totalDamageRun = 0;
   private energyPenalty = 0;
 
@@ -242,9 +253,12 @@ export class GameController {
     this.turnCombo = 0;
     this.turnDamage = 0;
     this.bestTurnDamageRun = 0;
+    this.bestSingleHitRun = 0;
     this.totalDamageRun = 0;
     this.energyPenalty = 0;
     this.hasFiredFirstShot = false;
+    this.freeRerollsLeft = 1;
+    this.draftVersion = 0;
     this.overdriveCharge = 0;
     this.overdriveActive = false;
     this.overdriveStartedDuringDrop = false;
@@ -257,7 +271,7 @@ export class GameController {
 
     this.setupWave(1);
     this.phase = 'AIMING';
-    this.showBanner('OLEADA 1 · HEXA-CENTINELA', COLORS.cyan, 1.8);
+    this.showBanner('OLEADA 1 · HEXA-CENTINELA', getThemeDef(this.save.activeTheme).primary, 1.5);
     this.emitHud();
   }
 
@@ -269,6 +283,7 @@ export class GameController {
     this.pendingDetonations = [];
     this.overdriveActive = false;
     this.overdriveCharge = 0;
+    this.attractSpawnTimer = 0.2;
     this.setupPreviewBoard();
     this.emitHud();
   }
@@ -298,6 +313,56 @@ export class GameController {
     return bought;
   }
 
+  public chooseTheme(themeId: ThemeId): boolean {
+    synthAudio.unlock();
+    const { nextSave, changed, unlockedNow } = selectOrUnlockTheme(this.save, themeId);
+    if (changed) {
+      this.save = nextSave;
+      const theme = getThemeDef(themeId);
+      // Immediately re-tint existing attract/demo balls so live background previews the new palette!
+      for (const b of this.balls) {
+        if (!b.isSupernova && !b.isHeavy) {
+          b.color = theme.ball;
+        }
+      }
+      if (unlockedNow) {
+        synthAudio.playWaveClear();
+      } else {
+        synthAudio.playUiClick(true);
+      }
+      this.emitHud();
+    } else {
+      synthAudio.playUiClick(false);
+    }
+    return changed;
+  }
+
+  public rerollRelicDraft(): boolean {
+    if (this.phase !== 'RELIC_PICK') return false;
+    synthAudio.unlock();
+
+    const prevIds = this.relicDraft.map((r) => r.id);
+    if (this.freeRerollsLeft > 0) {
+      this.freeRerollsLeft -= 1;
+    } else if (this.save.neonShards >= 10) {
+      this.save = {
+        ...this.save,
+        neonShards: this.save.neonShards - 10,
+      };
+      persistSave(this.save);
+    } else {
+      synthAudio.playUiClick(false);
+      return false;
+    }
+
+    this.relicDraft = rollRelicDraft(this.ownedRelics, this.wave, prevIds);
+    this.draftVersion += 1;
+    synthAudio.playDivider();
+    haptics.pulseTick();
+    this.emitHud();
+    return true;
+  }
+
   public selectRelic(id: RelicId): void {
     if (this.phase !== 'RELIC_PICK') return;
     synthAudio.unlock();
@@ -313,9 +378,19 @@ export class GameController {
     }
 
     this.wave += 1;
+
+    // Auto-unlock wave milestone visual themes (Wave 5 Vapor, Wave 8 Matrix, Wave 12 Solar)
+    const { nextSave, newlyUnlocked } = unlockWaveThemes(this.save, this.wave);
+    this.save = nextSave;
+
     this.setupWave(this.wave);
     this.phase = 'AIMING';
-    this.showBanner(`OLEADA ${this.wave} · ${def.name}`, def.accent, 1.9);
+    if (newlyUnlocked.length > 0) {
+      const unlockedTheme = getThemeDef(newlyUnlocked[0]);
+      this.showBanner(`★ TEMA DESBLOQUEADO: ${unlockedTheme.name}`, unlockedTheme.primary, 1.9);
+    } else {
+      this.showBanner(`OLEADA ${this.wave} · ${def.name}`, def.accent, 1.6);
+    }
     this.emitHud();
   }
 
@@ -431,7 +506,7 @@ export class GameController {
     this.effects.spawnShockwave(BOARD_W * 0.5, BOARD_H * 0.5, 290, COLORS.gold, 4.5, 0.52);
     this.effects.spawnShockwave(BOARD_W * 0.5, BOARD_H * 0.5, 220, COLORS.magenta, 3.5, 0.42);
     this.effects.addShake(9);
-    this.showBanner('⚡ OVERDRIVE · RANURAS MEJORADAS ⚡', COLORS.gold, 1.5);
+    this.showBanner('⚡ OVERDRIVE · RANURAS MEJORADAS ⚡', COLORS.gold, 1.2);
     this.emitHud();
   }
 
@@ -477,7 +552,6 @@ export class GameController {
     this.boss.shield += emergencyShield;
     this.boss.maxShield = Math.max(this.boss.maxShield, this.boss.shield);
 
-    // Regenerate entire board filled with Bombs and 3-charge x2 Portals!
     this.pegs = generateAbyssalPhase2Board(this.wave);
     this.pendingDetonations = [];
 
@@ -488,7 +562,7 @@ export class GameController {
     this.effects.flashScreen(0.36, COLORS.magenta);
     this.effects.spawnShockwave(this.boss.x, this.boss.y, 260, COLORS.gold, 5, 0.55);
     this.effects.spawnShockwave(this.boss.x, this.boss.y, 190, COLORS.magenta, 4, 0.45);
-    this.showBanner('⚠ FASE 2 · BOMBAS + PORTALES x2 + ESCUDO', COLORS.gold, 1.8);
+    this.showBanner('⚠ FASE 2 · BOMBAS + PORTALES x2 + ESCUDO', COLORS.gold, 1.5);
     this.emitHud();
   }
 
@@ -499,7 +573,6 @@ export class GameController {
     const anyCorruptedLeft = this.pegs.some((p) => p.alive && p.type === 'corrupted');
     if (anyCorruptedLeft) return;
 
-    // Player purified ALL corrupted pegs in the turn -> massive 20% Max HP critical blast!
     this.vortexPurgeTriggeredThisTurn = true;
     const purgeDmg = Math.max(50, Math.round(this.boss.maxHp * 0.2));
 
@@ -548,10 +621,16 @@ export class GameController {
 
   private handlePointerDown(e: PointerEvent): void {
     synthAudio.unlock();
+
+    // Tap during boss death explosion accelerates immediately into Relic Draft cards!
+    if (this.phase === 'WAVE_CLEAR') {
+      this.waveClearDelay = Math.min(this.waveClearDelay, 0.1);
+      return;
+    }
+
     if (this.phase !== 'AIMING') return;
     if (this.activePointerId !== null) return;
 
-    // Immediately fade out wave/relic banner in 150ms when player touches to aim
     this.dismissBannerFast();
 
     const pt = this.getBoardCoords(e);
@@ -725,6 +804,7 @@ export class GameController {
       this.waveClearDelay -= dt;
       if (this.waveClearDelay <= 0) {
         this.relicDraft = rollRelicDraft(this.ownedRelics, this.wave);
+        this.draftVersion += 1;
         this.phase = 'RELIC_PICK';
         this.emitHud();
       }
@@ -732,6 +812,12 @@ export class GameController {
   }
 
   private fixedUpdate(dt: number): void {
+    // Live silent Attract Mode background simulation on TITLE screen (capped at 14 balls)
+    if (this.phase === 'TITLE') {
+      this.stepAttractMode(dt);
+      return;
+    }
+
     if (this.phase !== 'DROPPING') return;
 
     // Drain launch queue sequentially
@@ -834,6 +920,81 @@ export class GameController {
     }
   }
 
+  private stepAttractMode(dt: number): void {
+    const theme = getThemeDef(this.save.activeTheme);
+    this.aimAngle = Math.PI * 0.5 + Math.sin(this.time * 0.9) * 0.62;
+    this.attractSpawnTimer -= dt;
+
+    if (this.attractSpawnTimer <= 0 && this.balls.length < 14) {
+      this.attractSpawnTimer = 0.62;
+      const angle = this.aimAngle + (Math.random() - 0.5) * 0.22;
+      const speed = LAUNCH_SPEED * 0.86;
+      const ball = this.createBall(
+        LAUNCHER_X + Math.cos(angle) * 20,
+        LAUNCHER_Y + Math.sin(angle) * 20,
+        Math.cos(angle) * speed,
+        Math.sin(angle) * speed,
+        false
+      );
+      const colors = [theme.ball, theme.primary, theme.secondary, theme.highlight];
+      ball.color = colors[Math.floor(Math.random() * colors.length)];
+      this.balls.push(ball);
+      this.launcherRecoil = 0.65;
+    }
+
+    this.physics.step(
+      dt,
+      this.balls,
+      this.pegs,
+      this.boss,
+      this.slots,
+      { magnetStrength: 0, ghostChance: 0, vortexActive: false },
+      {
+        onPegHit: (ball, peg, ix, iy) => {
+          peg.hitFlash = 0.85;
+          peg.springScale = 0.82;
+          peg.springVel = 12.5;
+          this.effects.spawnBurst(ix, iy, ball.color, 4, 45, 130, 2.2);
+          this.effects.spawnShockwave(peg.x, peg.y, peg.radius * 2.5, ball.color, 1.5, 0.26);
+        },
+        onWallHit: (ball, wx, wy) => {
+          this.effects.spawnBurst(wx, wy, ball.color, 2, 35, 90, 1.8);
+        },
+        onBossDirectHit: () => {
+          // silent in attract mode
+        },
+        onOrbitalShieldHit: (ball, shIdx, hx, hy) => {
+          const sh = this.boss.orbitalShields[shIdx];
+          if (sh) sh.hitFlash = 0.9;
+          this.effects.spawnBurst(hx, hy, theme.highlight, 6, 50, 140, 2.2);
+          ball.color = theme.highlight;
+        },
+        onSlotEnter: (ball, slot) => {
+          slot.flash = 0.7;
+          slot.compress = 0.6;
+          if (slot.kind === 'rebound' && ball.reboundCount < 2) {
+            ball.reboundCount += 1;
+            ball.y = SLOT_TOP - ball.radius - 2;
+            ball.vy = -(760 + Math.random() * 80);
+            ball.vx = clamp(ball.vx * 0.6 + (Math.random() - 0.5) * 220, -240, 240);
+          } else {
+            ball.alive = false;
+            this.effects.spawnBurst(ball.x, SLOT_TOP + 10, slot.color, 6, 45, 140, 2.2);
+          }
+        },
+        onWatchdogKick: () => {
+          // silent rescue
+        },
+      }
+    );
+
+    for (let i = this.balls.length - 1; i >= 0; i--) {
+      if (!this.balls[i].alive) {
+        this.balls.splice(i, 1);
+      }
+    }
+  }
+
   private executeChainedDetonation(item: PendingDetonation): void {
     const peg = this.pegs.find((p) => p.id === item.pegId);
     if (!peg || !peg.alive) return;
@@ -860,6 +1021,7 @@ export class GameController {
   // --- Ball Spawning & 90-Ball Supernova Cap ---
 
   private spawnLaunchedBall(): void {
+    const theme = getThemeDef(this.save.activeTheme);
     const isHeavy = this.launchedThisTurn === 0 && this.getRelicCount('heavy_titan') > 0;
     const spread = (Math.random() - 0.5) * 0.025;
     const angle = this.aimAngle + spread;
@@ -876,7 +1038,7 @@ export class GameController {
     this.pushBallOrSupernova(ball);
     this.launcherRecoil = 1;
     synthAudio.playLaunch(this.launchedThisTurn);
-    this.effects.spawnBurst(ball.x, ball.y, isHeavy ? COLORS.orange : COLORS.cyan, 5, 40, 120, 2.4);
+    this.effects.spawnBurst(ball.x, ball.y, isHeavy ? COLORS.orange : theme.ball, 5, 40, 120, 2.4);
   }
 
   private createBall(
@@ -886,6 +1048,7 @@ export class GameController {
     vy: number,
     isHeavy = false
   ): Ball {
+    const theme = getThemeDef(this.save.activeTheme);
     const baseDmg = this.getBaseBallDamage() * (isHeavy ? 1.85 : 1);
     return {
       id: nextBallId++,
@@ -907,7 +1070,7 @@ export class GameController {
       lowSpeedTimer: 0,
       lifeTime: 0,
       plasmaTimer: 0.2,
-      color: isHeavy ? COLORS.orange : COLORS.cyan,
+      color: isHeavy ? COLORS.orange : theme.ball,
       trail: [],
       lastHitPegId: -1,
       lastHitCooldown: 0,
@@ -1002,7 +1165,10 @@ export class GameController {
     haptics.pulseTick();
     this.effects.spawnShockwave(hitX, hitY, 44, COLORS.gold, 2.6, 0.28);
     this.effects.spawnBurst(hitX, hitY, COLORS.gold, 12, 70, 220, 3);
-    this.effects.spawnTextPop(hitX, hitY - 10, '+50% CARGA!', COLORS.gold, 0.96);
+    // Offset "+50% CARGA!" laterally outward so it never covers the cannon or orbital shields
+    const sideOffset = hitX < BOSS_X ? -46 : 46;
+    const popX = clamp(hitX + sideOffset, 68, BOARD_W - 68);
+    this.effects.spawnTextPop(popX, hitY - 4, '+50% CARGA!', COLORS.gold, 0.92);
   }
 
   private handleBossDirectHit(ball: Ball, bx: number, by: number): void {
@@ -1398,6 +1564,9 @@ export class GameController {
     const dmg = Math.max(1, Math.round(rawAmount));
     this.turnDamage += dmg;
     this.totalDamageRun += dmg;
+    if (dmg > this.bestSingleHitRun) {
+      this.bestSingleHitRun = dmg;
+    }
     if (this.turnDamage > this.bestTurnDamageRun) {
       this.bestTurnDamageRun = this.turnDamage;
     }
@@ -1442,7 +1611,6 @@ export class GameController {
       this.effects.addShake(2.8);
     }
 
-    // Núcleo Abisal Phase 2 trigger at <50% HP!
     if (
       this.boss.archetype === 'abyssal' &&
       !this.boss.phase2Triggered &&
@@ -1460,7 +1628,8 @@ export class GameController {
     this.launchQueue = 0;
     this.pendingDetonations = [];
     this.phase = 'WAVE_CLEAR';
-    this.waveClearDelay = 1.1;
+    // Snappy max 1.15s transition (<= 1.3s); tapping anywhere skips immediately to Relic Draft
+    this.waveClearDelay = 1.15;
 
     synthAudio.playWaveClear();
     haptics.pulseHeavy();
@@ -1472,7 +1641,6 @@ export class GameController {
     this.effects.addShake(16);
     this.effects.triggerHitstop(0.035);
 
-    // Award immediate in-run Neon Shards flying straight into the top HUD counter!
     const bossShards = (this.boss.isElite ? 25 : 15) + Math.floor((this.wave - 1) * 4);
     this.runShardsEarned += bossShards;
     this.effects.spawnTextPop(this.boss.x, this.boss.y - 10, `+${bossShards} ◈`, COLORS.cyan, 1.2);
@@ -1486,15 +1654,17 @@ export class GameController {
       this.effects.spawnTextPop(this.boss.x, this.boss.y + 42, `+${aegisStacks} ÉGIDA`, COLORS.shield, 1.05);
     }
 
-    this.save = {
+    const updatedSave: PersistentSave = {
       ...this.save,
       neonShards: this.save.neonShards + bossShards,
       bestWave: Math.max(this.save.bestWave, this.wave),
       bestTurnDamage: Math.max(this.save.bestTurnDamage, this.bestTurnDamageRun),
     };
+    const { nextSave } = unlockWaveThemes(updatedSave, this.wave);
+    this.save = nextSave;
     persistSave(this.save);
 
-    this.showBanner(`¡JEFE DESTRUIDO! · ELIGE RELIQUIA`, COLORS.gold, 1.4);
+    this.showBanner(`¡JEFE DESTRUIDO! · TOCA PARA CONTINUAR`, COLORS.gold, 1.15);
     this.emitHud();
   }
 
@@ -1502,7 +1672,6 @@ export class GameController {
     const deadPegs = this.pegs.filter((p) => !p.alive);
     if (deadPegs.length === 0) return;
 
-    // Sort with slight center bias + randomness so the center never stays empty
     const cx = BOARD_W * 0.5;
     const cy = 468;
     const scored = deadPegs.map((peg) => {
@@ -1530,17 +1699,14 @@ export class GameController {
   }
 
   private finishTurn(): void {
-    // 1. Overdrive lifecycle: stays active for 1 full turn before resetting
     if (this.overdriveActive) {
       if (this.overdriveStartedDuringDrop) {
-        // Triggered mid-turn: keep active for the entire upcoming full turn!
         this.overdriveStartedDuringDrop = false;
       } else {
         this.deactivateOverdrive();
       }
     }
 
-    // 2. Check surviving red corrupted pegs (drain energy for next turn!)
     const survivingCorrupted = this.pegs.filter((p) => p.alive && p.type === 'corrupted');
     if (survivingCorrupted.length > 0) {
       this.energyPenalty = Math.min(0.45, survivingCorrupted.length * 0.15);
@@ -1560,7 +1726,6 @@ export class GameController {
       this.energyPenalty = 0;
     }
 
-    // 3. Boss attack countdown
     this.boss.turnsToAttack -= 1;
     if (this.boss.turnsToAttack <= 0) {
       this.executeBossAttack();
@@ -1571,10 +1736,8 @@ export class GameController {
       this.boss.turnsToAttack = this.boss.maxTurnsToAttack;
     }
 
-    // 4. Zero empty boards: automatically materialize 35% of destroyed pegs every turn!
     this.regenerateDestroyedPegs();
 
-    // Safety full refresh if board somehow still has < 10 pegs
     const aliveCount = this.pegs.filter((p) => p.alive).length;
     if (aliveCount < 10) {
       this.pegs = generatePegBoard(
@@ -1582,10 +1745,9 @@ export class GameController {
         this.save.upgrades.specialChance * 0.07,
         this.boss.archetype
       );
-      this.showBanner('TABLERO REGENERADO', COLORS.cyan, 1.1);
+      this.showBanner('TABLERO REGENERADO', getThemeDef(this.save.activeTheme).primary, 1.1);
     }
 
-    // 5. Prisma Voltaico electrifies 3 random normal pegs each turn
     if (this.boss.archetype === 'prism') {
       this.electrifyRandomPegs(3);
     }
@@ -1627,25 +1789,51 @@ export class GameController {
     const isNewBestWave = this.wave > this.save.bestWave;
     const isNewBestDamage = this.bestTurnDamageRun > this.save.bestTurnDamage;
 
-    this.save = {
+    const updatedSave: PersistentSave = {
       ...this.save,
       bestWave: Math.max(this.save.bestWave, this.wave),
       bestTurnDamage: Math.max(this.save.bestTurnDamage, this.bestTurnDamageRun),
       neonShards: this.save.neonShards + bonusAtEnd,
       totalRuns: this.save.totalRuns + 1,
     };
+    const { nextSave } = unlockWaveThemes(updatedSave, this.wave);
+    this.save = nextSave;
     persistSave(this.save);
+
+    const collectedRelics: Array<{ def: RelicDef; count: number }> = [];
+    this.ownedRelics.forEach((count, id) => {
+      const def = RELIC_BY_ID[id];
+      if (def) collectedRelics.push({ def, count });
+    });
 
     this.runSummary = {
       waveReached: this.wave,
       bestTurnDamage: this.bestTurnDamageRun,
+      bestSingleHit: this.bestSingleHitRun,
       totalDamage: this.totalDamageRun,
       shardsEarned: totalRunShards,
       isNewBestWave,
       isNewBestDamage,
+      relics: collectedRelics,
     };
 
     this.emitHud();
+  }
+
+  /**
+   * Real-time turn charge gauge: combines already-dealt bomb/lightning/laser damage
+   * with live accumulated charge across all active falling balls.
+   */
+  private getLiveTurnCharge(): number {
+    if (this.phase !== 'DROPPING') return this.turnDamage;
+    const globalMult = this.getGlobalTurnMultiplier();
+    let liveBallsCharge = 0;
+    for (let i = 0; i < this.balls.length; i++) {
+      const b = this.balls[i];
+      if (!b.alive) continue;
+      liveBallsCharge += b.damage * b.multiplier * globalMult;
+    }
+    return Math.round(this.turnDamage + liveBallsCharge);
   }
 
   // --- Rendering & HUD Snapshot ---
@@ -1653,6 +1841,7 @@ export class GameController {
   private renderFrame(): void {
     if (!this.ctx) return;
 
+    const theme = getThemeDef(this.save.activeTheme);
     const trajectory =
       this.phase === 'AIMING'
         ? this.physics.predictTrajectory(
@@ -1668,6 +1857,7 @@ export class GameController {
     this.renderer.render(this.ctx, {
       time: this.time,
       phase: this.phase,
+      theme,
       boss: this.boss,
       pegs: this.pegs,
       balls: this.balls,
@@ -1683,6 +1873,7 @@ export class GameController {
       ballsReady: this.phase === 'DROPPING' ? this.launchQueue : this.getBallsPerTurn(),
       turnCombo: this.turnCombo,
       turnDamage: this.turnDamage,
+      liveTurnCharge: this.getLiveTurnCharge(),
       energyPenalty: this.energyPenalty,
       overdriveCharge: this.overdriveCharge,
       overdriveActive: this.overdriveActive,
@@ -1710,6 +1901,7 @@ export class GameController {
       ballsActive: this.balls.length,
       ballsPerTurn: this.getBallsPerTurn(),
       turnDamage: this.turnDamage,
+      liveTurnCharge: this.getLiveTurnCharge(),
       turnCombo: this.turnCombo,
       turnMultiplier: this.getGlobalTurnMultiplier(),
       speedMultiplier: this.speedMultiplier,
@@ -1719,6 +1911,9 @@ export class GameController {
       overdriveActive: this.overdriveActive,
       runShardsEarned: this.runShardsEarned,
       shardCounterPulse: this.shardCounterPulse,
+      freeRerollsLeft: this.freeRerollsLeft,
+      draftVersion: this.draftVersion,
+      activeTheme: getThemeDef(this.save.activeTheme),
       boss: {
         name: this.boss.name,
         abilityLabel: this.boss.abilityLabel,

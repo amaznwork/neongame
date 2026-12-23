@@ -1,31 +1,47 @@
 import { formatNumber } from '../game/constants';
-import type { PersistentSave } from '../game/types';
+import type { PersistentSave, ThemeDef } from '../game/types';
 import { ShardIcon } from './Icons';
 
 interface TitleOverlayProps {
   save: PersistentSave;
+  theme: ThemeDef;
   onPlay: () => void;
   onOpenUpgrades: () => void;
 }
 
-export function TitleOverlay({ save, onPlay, onOpenUpgrades }: TitleOverlayProps) {
+export function TitleOverlay({ save, theme, onPlay, onOpenUpgrades }: TitleOverlayProps) {
   return (
     <div className="arcade-overlay arcade-overlay--title">
       <div className="title-card">
         <div className="title-emblem" aria-hidden="true">
-          <span className="title-ring" />
-          <span className="title-core" />
+          <span
+            className="title-ring"
+            style={{
+              borderColor: theme.primary,
+              boxShadow: `0 0 18px ${theme.primary}77`,
+            }}
+          />
+          <span
+            className="title-core"
+            style={{
+              background: theme.secondary,
+              boxShadow: `0 0 16px ${theme.secondary}`,
+            }}
+          />
         </div>
 
         <h1 className="neon-logo">
-          NEON<span>DROP</span>
+          NEON<span style={{ color: theme.primary }}>DROP</span>
         </h1>
+        <div className="logo-accent-bar" aria-hidden="true">
+          <span className="logo-accent-sweep" />
+        </div>
         <p className="neon-subtitle">ROGUELIKE DE FÍSICA ARCADE</p>
 
         <div className="stats-strip">
           <div className="stat-cell">
             <span className="stat-label">OLEADA</span>
-            <strong className="stat-val stat-val--cyan">
+            <strong className="stat-val" style={{ color: theme.primary }}>
               {save.bestWave > 0 ? `W${save.bestWave}` : '—'}
             </strong>
           </div>
@@ -38,7 +54,7 @@ export function TitleOverlay({ save, onPlay, onOpenUpgrades }: TitleOverlayProps
           <div className="stat-cell">
             <span className="stat-label">FRAGMENTOS</span>
             <strong className="stat-val stat-val--shard">
-              <ShardIcon size={13} /> {save.neonShards}
+              <ShardIcon size={13} color={theme.primary} /> {save.neonShards}
             </strong>
           </div>
         </div>
@@ -47,7 +63,7 @@ export function TitleOverlay({ save, onPlay, onOpenUpgrades }: TitleOverlayProps
           <button
             id="btn-play"
             type="button"
-            className="arcade-cta arcade-cta--primary"
+            className="arcade-cta arcade-cta--primary arcade-cta--pulse"
             onClick={onPlay}
           >
             INICIAR PARTIDA
@@ -59,9 +75,9 @@ export function TitleOverlay({ save, onPlay, onOpenUpgrades }: TitleOverlayProps
             className="arcade-cta arcade-cta--secondary"
             onClick={onOpenUpgrades}
           >
-            <span>MEJORAS</span>
+            <span>MEJORAS & TEMAS</span>
             <span className="cta-badge">
-              <ShardIcon size={12} /> {save.neonShards}
+              <ShardIcon size={12} color={theme.primary} /> {save.neonShards}
             </span>
           </button>
         </div>
@@ -81,7 +97,7 @@ export function TitleOverlay({ save, onPlay, onOpenUpgrades }: TitleOverlayProps
           </span>
         </div>
 
-        <p className="control-hint">ARRASTRA EN CUALQUIER ZONA Y SUELTA PARA DISPARAR</p>
+        <p className="control-hint">DESLIZA EN LA MITAD INFERIOR Y SUELTA PARA DISPARAR</p>
       </div>
     </div>
   );

@@ -34,6 +34,27 @@ export type RelicId =
 
 export type UpgradeId = 'baseBalls' | 'baseDamage' | 'maxHp' | 'specialChance';
 
+export type ThemeId = 'cyber' | 'vapor' | 'matrix' | 'solar';
+
+export interface ThemeDef {
+  id: ThemeId;
+  name: string;
+  subtitle: string;
+  unlockWave: number;
+  unlockCost: number;
+  bg: string;
+  grid: string;
+  primary: string;
+  secondary: string;
+  highlight: string;
+  ball: string;
+  trail: string;
+  normalPeg: string;
+  litPeg: string;
+  frameGlow: string;
+  swatches: [string, string, string, string];
+}
+
 export interface UpgradeDef {
   id: UpgradeId;
   name: string;
@@ -51,12 +72,15 @@ export interface PersistentSave {
   neonShards: number;
   totalRuns: number;
   upgrades: Record<UpgradeId, number>;
+  activeTheme: ThemeId;
+  unlockedThemes: ThemeId[];
 }
 
 export interface RelicDef {
   id: RelicId;
   name: string;
   desc: string;
+  tag: string;
   rarity: RelicRarity;
   accent: string;
 }
@@ -259,10 +283,12 @@ export interface TrajectoryResult {
 export interface RunSummary {
   waveReached: number;
   bestTurnDamage: number;
+  bestSingleHit: number;
   totalDamage: number;
   shardsEarned: number;
   isNewBestWave: boolean;
   isNewBestDamage: boolean;
+  relics: Array<{ def: RelicDef; count: number }>;
 }
 
 export interface HudSnapshot {
@@ -275,6 +301,7 @@ export interface HudSnapshot {
   ballsActive: number;
   ballsPerTurn: number;
   turnDamage: number;
+  liveTurnCharge: number;
   turnCombo: number;
   turnMultiplier: number;
   speedMultiplier: 1 | 2 | 3;
@@ -284,6 +311,9 @@ export interface HudSnapshot {
   overdriveActive: boolean;
   runShardsEarned: number;
   shardCounterPulse: number;
+  freeRerollsLeft: number;
+  draftVersion: number;
+  activeTheme: ThemeDef;
   boss: {
     name: string;
     abilityLabel: string;

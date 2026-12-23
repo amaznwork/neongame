@@ -1,5 +1,4 @@
 import {
-  AIM_CANCEL_Y,
   BOARD_H,
   BOARD_W,
   COLORS,
@@ -23,6 +22,7 @@ import type {
   CollectorSlot,
   GamePhase,
   Peg,
+  ThemeDef,
   TrajectoryResult,
   Vec2,
 } from './types';
@@ -30,6 +30,7 @@ import type {
 export interface RenderState {
   time: number;
   phase: GamePhase;
+  theme: ThemeDef;
   boss: BossState;
   pegs: Peg[];
   balls: Ball[];
@@ -45,6 +46,7 @@ export interface RenderState {
   ballsReady: number;
   turnCombo: number;
   turnDamage: number;
+  liveTurnCharge: number;
   energyPenalty: number;
   overdriveCharge: number;
   overdriveActive: boolean;
@@ -52,12 +54,12 @@ export interface RenderState {
 
 export class Renderer {
   public render(ctx: CanvasRenderingContext2D, state: RenderState): void {
-    const { effects, time } = state;
+    const { effects, time, theme } = state;
 
     ctx.save();
 
-    // Deep pitch-black arcade base
-    ctx.fillStyle = COLORS.bg;
+    // Theme deep arcade base
+    ctx.fillStyle = theme.bg;
     ctx.fillRect(0, 0, BOARD_W, BOARD_H);
 
     // Camera screen shake transform
@@ -65,14 +67,15 @@ export class Renderer {
       ctx.translate(effects.shakeX, effects.shakeY);
     }
 
-    // 1. Pulsing cyber background grid (gold/magenta surge during OVERDRIVE!)
+    // 1. Pulsing cyber background grid (theme-tinted, gold/magenta surge during OVERDRIVE!)
     this.drawBackgroundGrid(
       ctx,
       time,
       effects.gridPulse,
       effects.gridPulseColor,
       state.boss.accentColor,
-      state.overdriveActive
+      state.overdriveActive,
+      theme
     );
 
     // 1b. Octa-Vórtice subtle gravity vortex swirl behind pegs
@@ -85,13 +88,13 @@ export class Renderer {
       (state.phase === 'DROPPING' || state.phase === 'WAVE_CLEAR') &&
       (state.overdriveActive ? state.turnCombo >= 1 : state.turnCombo >= 2);
     if (showComboWatermark) {
-      this.drawComboWatermark(ctx, state.turnCombo, effects.comboPulse, time, state.overdriveActive);
+      this.drawComboWatermark(ctx, state.turnCombo, effects.comboPulse, time, state.overdriveActive, theme);
     }
 
     // 2. Arena rails + integrated luminous OVERDRIVE edge meter
     this.drawArenaFrame(
       ctx,
-      state.boss.accentColor,
+      theme.primary,
       effects.gridPulse,
       state.overdriveCharge,
       state.overdriveActive,
@@ -99,18 +102,22 @@ export class Renderer {
     );
 
     // 3. Bottom collector slots
-    this.drawCollectorSlots(ctx, state.slots, time, state.overdriveActive);
+    this.drawCollectorSlots(ctx, state.slots, time, state.overdriveActive, theme);
 
     // 4. Trajectory preview line (when aiming)
     if (state.phase === 'AIMING' && state.trajectory) {
-      this.drawTrajectory(ctx, state.trajectory, state.isAiming, state.isAimCancelled, time);
+      this.drawTrajectory(ctx, state.trajectory, state.isAiming, state.isAimCancelled, time, theme);
     }
 
-    // 5. Pegs (with 3-charge x2 portal segments and spring scale)
-    this.drawPegs(ctx, state.pegs, time);
+    // 5. Pegs (with 3-charge x2 portal segments, theme normal/lit colors, and spring scale)
+    this.drawPegs(ctx, state.pegs, time, theme);
 
     // 6. Geometric Boss Core, orbital mini-shields, bars, ability & fixed corruption badge
-    this.drawBoss(ctx, state.boss, state.energyPenalty, time);
+    if (state.phase !== 'TITLE') {
+      this.drawBoss(ctx, state.boss, state.energyPenalty, time);
+    } else {
+      this.drawTitleBossGhost(ctx, state.boss, time, theme);
+    }
 
     // 7. Top Launcher Turret (clean — no corruption text clutter!)
     this.drawLauncher(
@@ -120,13 +127,14 @@ export class Renderer {
       state.phase === 'AIMING',
       state.ballsReady,
       state.overdriveActive,
-      time
+      time,
+      theme
     );
 
     // 8. Additive glow layer: trails, lasers, lightning, peg pops, shockwaves, flying shards, particles
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    this.drawBallTrails(ctx, state.balls);
+    this.drawBallTrails(ctx, state.balls, theme);
     this.drawLasers(ctx, effects);
     this.drawLightning(ctx, effects);
     this.drawPegPops(ctx, effects);
@@ -138,14 +146,14 @@ export class Renderer {
     // 9. Crisp ball bodies on top of trails
     this.drawBalls(ctx, state.balls, time);
 
-    // 10. Ergonomic bottom-half thumb slider & cancel edge feedback (when dragging to aim)
+    // 10. Ergonomic bottom-half thumb slider & compact cancel pill ABOVE slots (never covers x5/REBOTE)
     if (state.phase === 'AIMING' && state.isAiming) {
-      this.drawThumbControls(ctx, state.isAimCancelled, state.thumbMode, state.thumbPointer, time);
+      this.drawThumbControls(ctx, state.isAimCancelled, state.thumbMode, state.thumbPointer, time, theme);
     }
 
-    // 11. Live turn wing gauges
-    if (state.phase === 'DROPPING' && state.turnDamage > 0) {
-      this.drawLiveTurnCounter(ctx, state.turnDamage, state.turnCombo, state.overdriveActive);
+    // 11. Real-time live CARGA & COMBO wing gauges (ticks up on every single bounce!)
+    if (state.phase === 'DROPPING' && state.liveTurnCharge > 0) {
+      this.drawLiveTurnCounter(ctx, state.liveTurnCharge, state.turnCombo, state.overdriveActive, theme);
     }
 
     // 12. Floating damage & deduplicated pop numbers
@@ -166,12 +174,13 @@ export class Renderer {
     pulse: number,
     pulseColor: string,
     bossAccent: string,
-    overdriveActive: boolean
+    overdriveActive: boolean,
+    theme: ThemeDef
   ): void {
     const odBeat = overdriveActive ? 0.5 + 0.5 * Math.sin(time * 7.5) : 0;
     const odColor = odBeat > 0.5 ? COLORS.gold : COLORS.magenta;
     const effPulse = overdriveActive ? Math.max(pulse, 0.35 + odBeat * 0.38) : pulse;
-    const effColor = overdriveActive ? odColor : pulseColor;
+    const effColor = overdriveActive ? odColor : pulse > 0.15 ? pulseColor : theme.primary;
 
     // Subtle radial spotlight behind boss & center
     const grad = ctx.createRadialGradient(
@@ -184,17 +193,17 @@ export class Renderer {
     );
     grad.addColorStop(
       0,
-      hexToRgba(overdriveActive ? odColor : bossAccent, 0.1 + effPulse * 0.16)
+      hexToRgba(overdriveActive ? odColor : theme.primary || bossAccent, 0.12 + effPulse * 0.16)
     );
-    grad.addColorStop(0.55, hexToRgba(effColor, 0.03 + effPulse * 0.08));
+    grad.addColorStop(0.55, hexToRgba(overdriveActive ? odColor : theme.secondary, 0.04 + effPulse * 0.08));
     grad.addColorStop(1, 'rgba(7, 7, 13, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, BOARD_W, BOARD_H);
 
     // Precision grid that breathes and pulses with damage / Overdrive
     const cell = 30;
-    const baseAlpha = 0.055 + effPulse * 0.18;
-    const strokeCol = effPulse > 0.12 ? effColor : '#3a4b78';
+    const baseAlpha = 0.07 + effPulse * 0.18;
+    const strokeCol = effPulse > 0.14 ? effColor : theme.grid;
     ctx.strokeStyle = hexToRgba(strokeCol, baseAlpha);
     ctx.lineWidth = effPulse > 0.25 ? 1.2 : 0.85;
 
@@ -255,7 +264,8 @@ export class Renderer {
     combo: number,
     comboPulse: number,
     time: number,
-    overdriveActive: boolean
+    overdriveActive: boolean,
+    theme: ThemeDef
   ): void {
     const cx = BOARD_W * 0.5;
     const cy = (PEG_FIELD_TOP + PEG_FIELD_BOTTOM) * 0.5;
@@ -268,8 +278,8 @@ export class Renderer {
         : combo >= 25
           ? COLORS.magenta
           : combo >= 10
-            ? COLORS.yellow
-            : COLORS.cyan);
+            ? theme.highlight
+            : theme.primary);
 
     const baseAlpha = overdriveActive
       ? 0.24
@@ -693,6 +703,47 @@ export class Renderer {
     }
   }
 
+  private drawTitleBossGhost(
+    ctx: CanvasRenderingContext2D,
+    boss: BossState,
+    time: number,
+    theme: ThemeDef
+  ): void {
+    ctx.save();
+    ctx.translate(boss.x, boss.y);
+    const r = boss.radius * (1 + Math.sin(time * 2.4) * 0.04);
+
+    const aura = ctx.createRadialGradient(0, 0, r * 0.3, 0, 0, r * 2.1);
+    aura.addColorStop(0, hexToRgba(theme.primary, 0.32));
+    aura.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 2.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.rotate(boss.rotation);
+    this.traceBossShape(ctx, boss.shape, r);
+    ctx.fillStyle = hexToRgba(theme.primary, 0.14);
+    ctx.fill();
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = theme.primary;
+    ctx.shadowColor = theme.primary;
+    ctx.shadowBlur = 14;
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.rotate(-boss.rotation * 1.4);
+    this.traceBossShape(ctx, boss.shape, r * 0.56);
+    ctx.strokeStyle = theme.secondary;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+  }
+
   private drawLauncher(
     ctx: CanvasRenderingContext2D,
     angle: number,
@@ -700,12 +751,13 @@ export class Renderer {
     isAimPhase: boolean,
     ballsReady: number,
     overdriveActive: boolean,
-    time: number
+    time: number,
+    theme: ThemeDef
   ): void {
     ctx.save();
     ctx.translate(LAUNCHER_X, LAUNCHER_Y);
 
-    const accent = overdriveActive ? COLORS.gold : COLORS.cyan;
+    const accent = overdriveActive ? COLORS.gold : theme.primary;
 
     // Subtle mounting arc
     ctx.strokeStyle = hexToRgba(accent, 0.24);
@@ -749,7 +801,7 @@ export class Renderer {
     ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Clean ammo badge beside launcher (never cluttered with corruption text)
+    // Clean ammo badge beside launcher
     ctx.font = '800 10.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
@@ -764,14 +816,15 @@ export class Renderer {
     trajectory: TrajectoryResult,
     isDragging: boolean,
     isCancelled: boolean,
-    time: number
+    time: number,
+    theme: ThemeDef
   ): void {
     const { points, impactPoint } = trajectory;
     if (points.length < 2) return;
 
     ctx.save();
     const baseAlpha = isCancelled ? 0.36 : isDragging ? 0.94 : 0.45;
-    const dotColor = isCancelled ? COLORS.red : COLORS.cyan;
+    const dotColor = isCancelled ? COLORS.red : theme.primary;
 
     for (let i = 0; i < points.length; i++) {
       if (isCancelled && i % 2 === 1) continue;
@@ -788,7 +841,7 @@ export class Renderer {
     }
 
     if (impactPoint && !isCancelled) {
-      ctx.strokeStyle = hexToRgba(COLORS.yellow, isDragging ? 0.92 : 0.4);
+      ctx.strokeStyle = hexToRgba(theme.highlight, isDragging ? 0.92 : 0.4);
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.arc(impactPoint.x, impactPoint.y, 9 + Math.sin(time * 9) * 1.5, 0, Math.PI * 2);
@@ -798,7 +851,7 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawPegs(ctx: CanvasRenderingContext2D, pegs: Peg[], time: number): void {
+  private drawPegs(ctx: CanvasRenderingContext2D, pegs: Peg[], time: number, theme: ThemeDef): void {
     for (let i = 0; i < pegs.length; i++) {
       const peg = pegs[i];
       if (!peg.alive) continue;
@@ -816,7 +869,7 @@ export class Renderer {
 
       switch (peg.type) {
         case 'normal': {
-          const col = flash ? '#ffffff' : peg.lit ? COLORS.yellow : COLORS.cyan;
+          const col = flash ? '#ffffff' : peg.lit ? theme.litPeg : theme.normalPeg;
           ctx.fillStyle = hexToRgba(col, flash ? 0.95 : peg.lit ? 0.42 : 0.16);
           ctx.strokeStyle = col;
           ctx.lineWidth = peg.lit ? 2.4 : 2;
@@ -827,7 +880,7 @@ export class Renderer {
           ctx.fill();
           ctx.stroke();
 
-          ctx.fillStyle = flash || peg.lit ? '#ffffff' : hexToRgba(COLORS.cyan, 0.85);
+          ctx.fillStyle = flash || peg.lit ? '#ffffff' : hexToRgba(theme.normalPeg, 0.85);
           ctx.beginPath();
           ctx.arc(0, 0, r * (peg.lit ? 0.44 : 0.32), 0, Math.PI * 2);
           ctx.fill();
@@ -979,7 +1032,8 @@ export class Renderer {
     ctx: CanvasRenderingContext2D,
     slots: CollectorSlot[],
     time: number,
-    overdriveActive: boolean
+    overdriveActive: boolean,
+    theme: ThemeDef
   ): void {
     const h = SLOT_BOTTOM - SLOT_TOP;
 
@@ -1042,9 +1096,9 @@ export class Renderer {
       const py = SLOT_TOP + 2;
       ctx.save();
       ctx.fillStyle = '#0f172a';
-      ctx.strokeStyle = overdriveActive ? COLORS.gold : COLORS.cyan;
+      ctx.strokeStyle = overdriveActive ? COLORS.gold : theme.primary;
       ctx.lineWidth = 2;
-      ctx.shadowColor = overdriveActive ? COLORS.gold : COLORS.cyan;
+      ctx.shadowColor = overdriveActive ? COLORS.gold : theme.primary;
       ctx.shadowBlur = 8;
       ctx.beginPath();
       ctx.arc(px, py, DIVIDER_PIN_RADIUS, 0, Math.PI * 2);
@@ -1054,12 +1108,18 @@ export class Renderer {
     }
   }
 
-  private drawBallTrails(ctx: CanvasRenderingContext2D, balls: Ball[]): void {
+  private drawBallTrails(ctx: CanvasRenderingContext2D, balls: Ball[], theme: ThemeDef): void {
     for (let i = 0; i < balls.length; i++) {
       const b = balls[i];
       if (!b.alive || b.trail.length < 2) continue;
 
-      const color = b.isSupernova ? COLORS.gold : b.isHeavy ? COLORS.orange : b.color;
+      const color = b.isSupernova
+        ? COLORS.gold
+        : b.isHeavy
+          ? COLORS.orange
+          : b.color === theme.ball
+            ? theme.trail
+            : b.color;
       for (let t = 1; t < b.trail.length; t++) {
         const prev = b.trail[t - 1];
         const curr = b.trail[t];
@@ -1249,52 +1309,56 @@ export class Renderer {
     isCancelled: boolean,
     thumbMode: boolean,
     thumbPointer: Vec2 | null,
-    time: number
+    time: number,
+    theme: ThemeDef
   ): void {
     ctx.save();
 
-    const cancelTop = AIM_CANCEL_Y;
-    const cancelH = BOARD_H - cancelTop;
     const pulse = 0.72 + 0.28 * Math.sin(time * 12);
 
-    const grad = ctx.createLinearGradient(0, cancelTop, 0, BOARD_H);
-    grad.addColorStop(0, hexToRgba(COLORS.red, isCancelled ? 0.28 : 0.04));
-    grad.addColorStop(1, hexToRgba(COLORS.red, isCancelled ? 0.56 : 0.14));
-    ctx.fillStyle = grad;
-    ctx.fillRect(PLAY_LEFT, cancelTop, PLAY_RIGHT - PLAY_LEFT, cancelH);
+    // Compact cancel indicator pill positioned cleanly in the lane ABOVE the collector slots (y=692)
+    // so it NEVER covers the x5 / REBOTE slot labels!
+    const pillW = isCancelled ? 236 : 212;
+    const pillH = 19;
+    const pillX = BOARD_W * 0.5 - pillW * 0.5;
+    const pillY = SLOT_TOP - pillH - 6;
 
-    ctx.strokeStyle = hexToRgba(COLORS.red, isCancelled ? 0.95 * pulse : 0.34);
-    ctx.lineWidth = isCancelled ? 2 : 1;
-    ctx.setLineDash(isCancelled ? [] : [6, 6]);
-    ctx.beginPath();
-    ctx.moveTo(PLAY_LEFT + 6, cancelTop);
-    ctx.lineTo(PLAY_RIGHT - 6, cancelTop);
+    ctx.fillStyle = isCancelled
+      ? 'rgba(255, 30, 77, 0.88)'
+      : 'rgba(12, 8, 18, 0.86)';
+    ctx.strokeStyle = hexToRgba(COLORS.red, isCancelled ? 0.98 * pulse : 0.55);
+    ctx.lineWidth = isCancelled ? 1.8 : 1.1;
+    roundRect(ctx, pillX, pillY, pillW, pillH, 9.5);
+    ctx.fill();
     ctx.stroke();
-    ctx.setLineDash([]);
 
-    ctx.font = '800 10px "Orbitron", "JetBrains Mono", monospace';
+    ctx.font = '800 8.5px "Orbitron", "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = isCancelled ? '#ffffff' : hexToRgba(COLORS.red, 0.72);
+    ctx.fillStyle = isCancelled ? '#ffffff' : 'rgba(255, 110, 140, 0.9)';
     ctx.fillText(
-      isCancelled ? '✕  SUELTA PARA CANCELAR  ✕' : 'DESLIZA AQUÍ PARA CANCELAR',
+      isCancelled ? '✕  SUELTA PARA CANCELAR  ✕' : '↓ BORDE INFERIOR PARA CANCELAR',
       BOARD_W * 0.5,
-      cancelTop + cancelH * 0.52
+      pillY + pillH * 0.5 + 0.5
     );
+
+    // Subtle bottom-most edge lip (below slots, y=792..800) marking the actual thumb-cancel edge
+    ctx.fillStyle = hexToRgba(COLORS.red, isCancelled ? 0.85 * pulse : 0.3);
+    ctx.fillRect(PLAY_LEFT + 6, SLOT_BOTTOM + 4, PLAY_RIGHT - PLAY_LEFT - 12, isCancelled ? 5 : 3);
 
     if (thumbMode && thumbPointer && !isCancelled) {
       const tx = Math.max(PLAY_LEFT + 18, Math.min(PLAY_RIGHT - 18, thumbPointer.x));
-      const ty = Math.min(cancelTop - 16, thumbPointer.y);
+      const ty = Math.min(pillY - 18, thumbPointer.y);
 
-      ctx.strokeStyle = hexToRgba(COLORS.cyan, 0.35);
+      ctx.strokeStyle = hexToRgba(theme.primary, 0.35);
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(PLAY_LEFT + 28, ty);
       ctx.lineTo(PLAY_RIGHT - 28, ty);
       ctx.stroke();
 
-      ctx.fillStyle = hexToRgba(COLORS.cyan, 0.22);
-      ctx.strokeStyle = hexToRgba(COLORS.cyan, 0.85);
+      ctx.fillStyle = hexToRgba(theme.primary, 0.22);
+      ctx.strokeStyle = hexToRgba(theme.primary, 0.85);
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(tx, ty, 15, 0, Math.PI * 2);
@@ -1342,45 +1406,47 @@ export class Renderer {
 
   private drawLiveTurnCounter(
     ctx: CanvasRenderingContext2D,
-    turnDamage: number,
+    liveCharge: number,
     turnCombo: number,
-    overdriveActive: boolean
+    overdriveActive: boolean,
+    theme: ThemeDef
   ): void {
     ctx.save();
     ctx.textBaseline = 'middle';
 
     const col = overdriveActive
       ? COLORS.gold
-      : turnDamage >= 10000
+      : liveCharge >= 10000
         ? COLORS.gold
-        : turnDamage >= 1500
+        : liveCharge >= 1500
           ? COLORS.magenta
-          : turnDamage >= 250
-            ? COLORS.yellow
-            : COLORS.cyan;
+          : liveCharge >= 250
+            ? theme.highlight
+            : theme.primary;
 
-    // Left wing gauge: live turn damage
+    // Left wing gauge: real-time live CARGA (ticks up on every single bounce!)
     ctx.textAlign = 'center';
     ctx.font = '700 8px "JetBrains Mono", monospace';
-    ctx.fillStyle = 'rgba(206, 220, 250, 0.55)';
-    ctx.fillText('TURNO', 72, 138);
+    ctx.fillStyle = 'rgba(206, 220, 250, 0.6)';
+    ctx.fillText('CARGA', 72, 138);
 
     ctx.font = '900 15px "Orbitron", "JetBrains Mono", monospace';
     ctx.fillStyle = hexToRgba(col, 0.96);
     ctx.shadowColor = col;
     ctx.shadowBlur = 10;
-    ctx.fillText(formatNumber(turnDamage), 72, 156);
+    ctx.fillText(formatNumber(liveCharge), 72, 156);
 
     // Right wing gauge: live combo multiplier
     if (turnCombo >= 3) {
       ctx.shadowBlur = 0;
       ctx.font = '700 8px "JetBrains Mono", monospace';
-      ctx.fillStyle = 'rgba(206, 220, 250, 0.55)';
+      ctx.fillStyle = 'rgba(206, 220, 250, 0.6)';
       ctx.fillText('COMBO', BOARD_W - 72, 138);
 
       ctx.font = '900 15px "Orbitron", "JetBrains Mono", monospace';
-      ctx.fillStyle = overdriveActive || turnCombo >= 20 ? COLORS.gold : COLORS.cyan;
-      ctx.shadowColor = overdriveActive || turnCombo >= 20 ? COLORS.gold : COLORS.cyan;
+      const comboCol = overdriveActive || turnCombo >= 20 ? COLORS.gold : theme.primary;
+      ctx.fillStyle = comboCol;
+      ctx.shadowColor = comboCol;
       ctx.shadowBlur = 10;
       ctx.fillText(`${turnCombo}x`, BOARD_W - 72, 156);
     }

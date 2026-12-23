@@ -1,6 +1,8 @@
-import type { PersistentSave, UpgradeDef, UpgradeId } from './types';
+import { THEME_CATALOG } from './Themes';
+import type { PersistentSave, ThemeId, UpgradeDef, UpgradeId } from './types';
 
 const STORAGE_KEY = 'neondrop_save_v1';
+const VALID_THEMES: ThemeId[] = ['cyber', 'vapor', 'matrix', 'solar'];
 
 export const UPGRADE_DEFS: UpgradeDef[] = [
   {
@@ -61,6 +63,8 @@ export function createDefaultSave(): PersistentSave {
       maxHp: 0,
       specialChance: 0,
     },
+    activeTheme: 'cyber',
+    unlockedThemes: ['cyber'],
   };
 }
 
@@ -70,8 +74,31 @@ export function loadSave(): PersistentSave {
     if (!raw) return createDefaultSave();
     const parsed = JSON.parse(raw) as Partial<PersistentSave>;
     const def = createDefaultSave();
+    const bestWave = typeof parsed.bestWave === 'number' ? Math.max(0, parsed.bestWave) : 0;
+
+    // Preserve unlocked themes + auto-unlock any milestone themes earned by bestWave
+    const unlockedSet = new Set<ThemeId>(['cyber']);
+    if (Array.isArray(parsed.unlockedThemes)) {
+      for (const t of parsed.unlockedThemes) {
+        if (VALID_THEMES.includes(t as ThemeId)) {
+          unlockedSet.add(t as ThemeId);
+        }
+      }
+    }
+    for (const theme of THEME_CATALOG) {
+      if (theme.unlockWave > 0 && bestWave >= theme.unlockWave) {
+        unlockedSet.add(theme.id);
+      }
+    }
+
+    const activeTheme: ThemeId =
+      typeof parsed.activeTheme === 'string' &&
+      unlockedSet.has(parsed.activeTheme as ThemeId)
+        ? (parsed.activeTheme as ThemeId)
+        : 'cyber';
+
     return {
-      bestWave: typeof parsed.bestWave === 'number' ? Math.max(0, parsed.bestWave) : 0,
+      bestWave,
       bestTurnDamage: typeof parsed.bestTurnDamage === 'number' ? Math.max(0, parsed.bestTurnDamage) : 0,
       neonShards: typeof parsed.neonShards === 'number' ? Math.max(0, Math.floor(parsed.neonShards)) : 0,
       totalRuns: typeof parsed.totalRuns === 'number' ? Math.max(0, parsed.totalRuns) : 0,
@@ -81,6 +108,8 @@ export function loadSave(): PersistentSave {
         maxHp: clampInt(parsed.upgrades?.maxHp, 0, 3, def.upgrades.maxHp),
         specialChance: clampInt(parsed.upgrades?.specialChance, 0, 5, def.upgrades.specialChance),
       },
+      activeTheme,
+      unlockedThemes: Array.from(unlockedSet),
     };
   } catch {
     return createDefaultSave();
@@ -113,6 +142,72 @@ export function buyUpgrade(save: PersistentSave, id: UpgradeId): { nextSave: Per
   };
   persistSave(nextSave);
   return { nextSave, bought: true };
+}
+
+export function selectOrUnlockTheme(
+  save: PersistentSave,
+  themeId: ThemeId
+): { nextSave: PersistentSave; changed: boolean; unlockedNow: boolean } {
+  const def = THEME_CATALOG.find((t) => t.id === themeId);
+  if (!def) return { nextSave: save, changed: false, unlockedNow: false };
+
+  const alreadyUnlocked =
+    save.unlockedThemes.includes(themeId) ||
+    (def.unlockWave > 0 && save.bestWave >= def.unlockWave) ||
+    def.unlockCost === 0;
+
+  if (alreadyUnlocked) {
+    const unlockedThemes = save.unlockedThemes.includes(themeId)
+      ? save.unlockedThemes
+      : [...save.unlockedThemes, themeId];
+    const nextSave: PersistentSave = {
+      ...save,
+      activeTheme: themeId,
+      unlockedThemes,
+    };
+    persistSave(nextSave);
+    return { nextSave, changed: true, unlockedNow: false };
+  }
+
+  if (save.neonShards < def.unlockCost) {
+    return { nextSave: save, changed: false, unlockedNow: false };
+  }
+
+  const nextSave: PersistentSave = {
+    ...save,
+    neonShards: save.neonShards - def.unlockCost,
+    activeTheme: themeId,
+    unlockedThemes: [...save.unlockedThemes, themeId],
+  };
+  persistSave(nextSave);
+  return { nextSave, changed: true, unlockedNow: true };
+}
+
+export function unlockWaveThemes(
+  save: PersistentSave,
+  waveReached: number
+): { nextSave: PersistentSave; newlyUnlocked: ThemeId[] } {
+  const newlyUnlocked: ThemeId[] = [];
+  const nextUnlocked = [...save.unlockedThemes];
+  for (const theme of THEME_CATALOG) {
+    if (
+      theme.unlockWave > 0 &&
+      waveReached >= theme.unlockWave &&
+      !nextUnlocked.includes(theme.id)
+    ) {
+      nextUnlocked.push(theme.id);
+      newlyUnlocked.push(theme.id);
+    }
+  }
+  if (newlyUnlocked.length === 0) {
+    return { nextSave: save, newlyUnlocked };
+  }
+  const nextSave: PersistentSave = {
+    ...save,
+    unlockedThemes: nextUnlocked,
+  };
+  persistSave(nextSave);
+  return { nextSave, newlyUnlocked };
 }
 
 export function calculateShardsEarned(waveReached: number, bestTurnDamage: number, totalDamage: number): number {

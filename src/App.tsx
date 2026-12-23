@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { GameController } from './game/GameController';
 import type { HudSnapshot } from './game/types';
 import { GameOverModal } from './ui/GameOverModal';
@@ -24,8 +24,16 @@ export default function App() {
     };
   }, [controller]);
 
+  const theme = hud.activeTheme;
+  const themeVars = {
+    '--cyan': theme.primary,
+    '--theme-secondary': theme.secondary,
+    '--theme-glow': theme.frameGlow,
+    '--bg-deep': theme.bg,
+  } as CSSProperties;
+
   return (
-    <main className="arcade-shell">
+    <main className="arcade-shell" style={themeVars}>
       <section className="arcade-cabinet" aria-label="NEON DROP Tablero">
         <canvas ref={canvasRef} className="game-canvas" />
 
@@ -61,6 +69,7 @@ export default function App() {
         {hud.phase === 'TITLE' && !showUpgrades && (
           <TitleOverlay
             save={hud.save}
+            theme={theme}
             onPlay={() => controller.startNewRun()}
             onOpenUpgrades={() => setShowUpgrades(true)}
           />
@@ -70,8 +79,12 @@ export default function App() {
           <RelicDraftModal
             waveCleared={hud.wave}
             draft={hud.relicDraft}
+            draftVersion={hud.draftVersion}
             owned={hud.relics}
+            freeRerollsLeft={hud.freeRerollsLeft}
+            shards={hud.save.neonShards}
             onSelect={(id) => controller.selectRelic(id)}
+            onReroll={() => controller.rerollRelicDraft()}
           />
         )}
 
@@ -89,6 +102,7 @@ export default function App() {
           <UpgradesModal
             save={hud.save}
             onBuy={(id) => controller.purchaseUpgrade(id)}
+            onSelectTheme={(id) => controller.chooseTheme(id)}
             onClose={() => setShowUpgrades(false)}
           />
         )}
