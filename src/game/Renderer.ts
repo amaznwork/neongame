@@ -1,0 +1,1048 @@
+import {
+  BOARD_H,
+  BOARD_W,
+  COLORS,
+  DIVIDER_PIN_RADIUS,
+  LAUNCHER_X,
+  LAUNCHER_Y,
+  PLAY_BOTTOM,
+  PLAY_LEFT,
+  PLAY_RIGHT,
+  PLAY_TOP,
+  SLOT_BOTTOM,
+  SLOT_TOP,
+  formatNumber,
+} from './constants';
+import type { EffectsEngine } from './EffectsEngine';
+import type {
+  Ball,
+  BossState,
+  CollectorSlot,
+  GamePhase,
+  Peg,
+  TrajectoryResult,
+} from './types';
+
+export interface RenderState {
+  time: number;
+  phase: GamePhase;
+  boss: BossState;
+  pegs: Peg[];
+  balls: Ball[];
+  slots: CollectorSlot[];
+  effects: EffectsEngine;
+  aimAngle: number;
+  isAiming: boolean;
+  trajectory: TrajectoryResult | null;
+  launcherRecoil: number;
+  ballsReady: number;
+  turnCombo: number;
+  turnDamage: number;
+  energyPenalty: number;
+}
+
+export class Renderer {
+  public render(ctx: CanvasRenderingContext2D, state: RenderState): void {
+    const { effects, time } = state;
+
+    ctx.save();
+
+    // Deep pitch-black arcade base
+    ctx.fillStyle = COLORS.bg;
+    ctx.fillRect(0, 0, BOARD_W, BOARD_H);
+
+    // Camera screen shake transform
+    if (effects.shakeAmount > 0.1) {
+      ctx.translate(effects.shakeX, effects.shakeY);
+    }
+
+    // 1. Pulsing cyber background grid
+    this.drawBackgroundGrid(ctx, time, effects.gridPulse, effects.gridPulseColor, state.boss.accentColor);
+
+    // 2. Arena walls & side rails
+    this.drawArenaFrame(ctx, state.boss.accentColor, effects.gridPulse);
+
+    // 3. Bottom collector slots (x1, x2, x5, REBOTE, x2)
+    this.drawCollectorSlots(ctx, state.slots, time);
+
+    // 4. Trajectory preview line (when aiming)
+    if (state.phase === 'AIMING' && state.trajectory) {
+      this.drawTrajectory(ctx, state.trajectory, state.isAiming, time);
+    }
+
+    // 5. Pegs
+    this.drawPegs(ctx, state.pegs, time);
+
+    // 6. Geometric Boss Core at top
+    this.drawBoss(ctx, state.boss, time);
+
+    // 7. Top Launcher Turret
+    this.drawLauncher(
+      ctx,
+      state.aimAngle,
+      state.launcherRecoil,
+      state.phase === 'AIMING',
+      state.ballsReady,
+      state.energyPenalty,
+      time
+    );
+
+    // 8. Additive glow layer: ball trails, lasers, lightning, shockwaves, particles
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    this.drawBallTrails(ctx, state.balls);
+    this.drawLasers(ctx, effects);
+    this.drawLightning(ctx, effects);
+    this.drawShockwaves(ctx, effects);
+    this.drawParticles(ctx, effects);
+    ctx.restore();
+
+    // 9. Crisp ball bodies on top of trails
+    this.drawBalls(ctx, state.balls, time);
+
+    // 10. Live turn combo & damage watermark (subtle integrated arcade readout)
+    if (state.phase === 'DROPPING' && state.turnDamage > 0) {
+      this.drawLiveTurnCounter(ctx, state.turnDamage, state.turnCombo);
+    }
+
+    // 11. Floating damage numbers
+    this.drawFloatingNumbers(ctx, effects);
+
+    // 12. Subtle screen flash on mega hits / boss attack
+    if (effects.screenFlash > 0.005) {
+      ctx.fillStyle = hexToRgba(effects.screenFlashColor, effects.screenFlash);
+      ctx.fillRect(-20, -20, BOARD_W + 40, BOARD_H + 40);
+    }
+
+    ctx.restore();
+  }
+
+  private drawBackgroundGrid(
+    ctx: CanvasRenderingContext2D,
+    time: number,
+    pulse: number,
+    pulseColor: string,
+    bossAccent: string
+  ): void {
+    // Subtle radial spotlight behind boss
+    const grad = ctx.createRadialGradient(
+      BOARD_W * 0.5,
+      145,
+      10,
+      BOARD_W * 0.5,
+      200,
+      360
+    );
+    grad.addColorStop(0, hexToRgba(bossAccent, 0.1 + pulse * 0.14));
+    grad.addColorStop(0.55, hexToRgba(pulseColor, 0.03 + pulse * 0.06));
+    grad.addColorStop(1, 'rgba(7, 7, 13, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, BOARD_W, BOARD_H);
+
+    // Precision grid that breathes and pulses with damage
+    const cell = 30;
+    const baseAlpha = 0.055 + pulse * 0.16;
+    const strokeCol = pulse > 0.12 ? pulseColor : '#3a4b78';
+    ctx.strokeStyle = hexToRgba(strokeCol, baseAlpha);
+    ctx.lineWidth = pulse > 0.25 ? 1.2 : 0.85;
+
+    ctx.beginPath();
+    for (let x = PLAY_LEFT; x <= PLAY_RIGHT; x += cell) {
+      ctx.moveTo(x, PLAY_TOP);
+      ctx.lineTo(x, PLAY_BOTTOM);
+    }
+    const yDrift = (time * 8) % cell;
+    for (let y = PLAY_TOP + yDrift; y <= PLAY_BOTTOM; y += cell) {
+      ctx.moveTo(PLAY_LEFT, y);
+      ctx.lineTo(PLAY_RIGHT, y);
+    }
+    ctx.stroke();
+
+    // Subtle intersection dots on pulse
+    if (pulse > 0.18) {
+      ctx.fillStyle = hexToRgba(pulseColor, pulse * 0.32);
+      for (let x = PLAY_LEFT; x <= PLAY_RIGHT; x += cell * 2) {
+        for (let y = PLAY_TOP + yDrift; y <= PLAY_BOTTOM; y += cell * 2) {
+          ctx.fillRect(x - 1, y - 1, 2, 2);
+        }
+      }
+    }
+  }
+
+  private drawArenaFrame(ctx: CanvasRenderingContext2D, accent: string, pulse: number): void {
+    ctx.save();
+    ctx.strokeStyle = hexToRgba(accent, 0.28 + pulse * 0.35);
+    ctx.lineWidth = 1.5;
+
+    // Left & right crisp arcade rails
+    ctx.beginPath();
+    ctx.moveTo(PLAY_LEFT, PLAY_TOP + 12);
+    ctx.lineTo(PLAY_LEFT, SLOT_BOTTOM);
+    ctx.moveTo(PLAY_RIGHT, PLAY_TOP + 12);
+    ctx.lineTo(PLAY_RIGHT, SLOT_BOTTOM);
+    ctx.stroke();
+
+    // Corner brackets
+    const b = 12;
+    ctx.strokeStyle = hexToRgba(COLORS.cyan, 0.55);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(PLAY_LEFT, PLAY_TOP + b);
+    ctx.lineTo(PLAY_LEFT, PLAY_TOP);
+    ctx.lineTo(PLAY_LEFT + b, PLAY_TOP);
+    ctx.moveTo(PLAY_RIGHT - b, PLAY_TOP);
+    ctx.lineTo(PLAY_RIGHT, PLAY_TOP);
+    ctx.lineTo(PLAY_RIGHT, PLAY_TOP + b);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawBoss(ctx: CanvasRenderingContext2D, boss: BossState, time: number): void {
+    ctx.save();
+
+    const scale = 1 + boss.scaleKick * 0.18;
+    const breath = 1 + Math.sin(time * 3.1) * 0.025;
+    const r = boss.radius * scale * breath;
+    const isFlashing = boss.hitFlash > 0.05;
+
+    ctx.translate(boss.x, boss.y);
+
+    // Outer ambient glow halo
+    const aura = ctx.createRadialGradient(0, 0, r * 0.4, 0, 0, r * 1.9);
+    aura.addColorStop(0, hexToRgba(isFlashing ? COLORS.white : boss.accentColor, isFlashing ? 0.55 : 0.28));
+    aura.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 1.9, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Shield energy shell (if boss has shield)
+    if (boss.shield > 0) {
+      ctx.save();
+      ctx.rotate(-time * 0.8);
+      ctx.strokeStyle = hexToRgba(COLORS.shield, 0.85);
+      ctx.lineWidth = 3;
+      ctx.setLineDash([12, 6]);
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 10, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Outer rotating geometric ring
+    ctx.save();
+    ctx.rotate(boss.rotation);
+    this.traceBossShape(ctx, boss.shape, r);
+    ctx.fillStyle = isFlashing ? '#ffffff' : hexToRgba(boss.accentColor, 0.16);
+    ctx.fill();
+    ctx.lineWidth = isFlashing ? 3.5 : 2.6;
+    ctx.strokeStyle = isFlashing ? '#ffffff' : boss.accentColor;
+    ctx.shadowColor = isFlashing ? '#ffffff' : boss.accentColor;
+    ctx.shadowBlur = isFlashing ? 24 : 14;
+    ctx.stroke();
+    ctx.restore();
+
+    // Counter-rotating inner core
+    ctx.save();
+    ctx.rotate(-boss.rotation * 1.5);
+    this.traceBossShape(ctx, boss.shape, r * 0.58);
+    ctx.fillStyle = isFlashing ? '#ffffff' : hexToRgba(boss.secondaryColor, 0.28);
+    ctx.fill();
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = isFlashing ? '#ffffff' : boss.secondaryColor;
+    ctx.stroke();
+    ctx.restore();
+
+    // Eye / central singularity core
+    const dangerPulse = boss.turnsToAttack <= 1 ? 0.5 + 0.5 * Math.sin(time * 14) : 0;
+    const eyeColor = isFlashing
+      ? '#ffffff'
+      : dangerPulse > 0.5
+        ? COLORS.red
+        : boss.accentColor;
+    ctx.fillStyle = eyeColor;
+    ctx.shadowColor = eyeColor;
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.09, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+
+    // Integrated boss HP & Shield readout directly below core wings (diegetic)
+    this.drawBossBars(ctx, boss, time);
+  }
+
+  private drawBossBars(ctx: CanvasRenderingContext2D, boss: BossState, time: number): void {
+    const barW = 248;
+    const barH = 9;
+    const bx = BOARD_W / 2 - barW / 2;
+    const by = 66;
+
+    // Boss Name & Attack Countdown
+    ctx.save();
+    ctx.font = '700 10px "Orbitron", "JetBrains Mono", monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = hexToRgba(boss.accentColor, 0.95);
+    ctx.fillText(`W${boss.wave} · ${boss.name}`, bx, by - 9);
+
+    const urgent = boss.turnsToAttack <= 1;
+    const pulse = urgent ? 0.65 + 0.35 * Math.sin(time * 12) : 1;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = urgent ? hexToRgba(COLORS.red, pulse) : 'rgba(220, 232, 255, 0.78)';
+    ctx.font = '700 10px "JetBrains Mono", monospace';
+    ctx.fillText(
+      urgent ? `¡ATAQUE EN 1T!` : `ATAQUE: ${boss.turnsToAttack}T`,
+      bx + barW,
+      by - 9
+    );
+
+    // HP Bar Track
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    roundRect(ctx, bx, by, barW, barH, 3);
+    ctx.fill();
+
+    const hpPct = Math.max(0, Math.min(1, boss.hp / Math.max(1, boss.maxHp)));
+    if (hpPct > 0) {
+      const grad = ctx.createLinearGradient(bx, by, bx + barW, by);
+      grad.addColorStop(0, boss.accentColor);
+      grad.addColorStop(1, boss.secondaryColor);
+      ctx.fillStyle = boss.hitFlash > 0.1 ? '#ffffff' : grad;
+      roundRect(ctx, bx, by, Math.max(4, barW * hpPct), barH, 3);
+      ctx.fill();
+    }
+
+    // Shield overlay bar if present
+    if (boss.maxShield > 0 && boss.shield > 0) {
+      const shPct = Math.max(0, Math.min(1, boss.shield / boss.maxShield));
+      ctx.fillStyle = COLORS.shield;
+      roundRect(ctx, bx, by + barH + 3, Math.max(4, barW * shPct), 4, 2);
+      ctx.fill();
+    }
+
+    // Crisp numeric HP center readout with clean gap above boss geometry
+    ctx.font = '800 10px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    const hpText =
+      boss.shield > 0
+        ? `${formatNumber(boss.hp)}  [🛡 ${formatNumber(boss.shield)}]`
+        : `${formatNumber(boss.hp)} / ${formatNumber(boss.maxHp)}`;
+    ctx.fillText(hpText, BOARD_W / 2, by + barH + (boss.shield > 0 ? 15 : 10));
+    ctx.restore();
+  }
+
+  private traceBossShape(ctx: CanvasRenderingContext2D, shape: BossState['shape'], r: number): void {
+    ctx.beginPath();
+    switch (shape) {
+      case 'hex': {
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2;
+          const x = Math.cos(a) * r;
+          const y = Math.sin(a) * r;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        break;
+      }
+      case 'prism': {
+        for (let i = 0; i < 3; i++) {
+          const a = (i / 3) * Math.PI * 2 - Math.PI / 2;
+          const x = Math.cos(a) * r * 1.15;
+          const y = Math.sin(a) * r * 1.15;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        break;
+      }
+      case 'octa': {
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          const rad = i % 2 === 0 ? r * 1.08 : r * 0.82;
+          const x = Math.cos(a) * rad;
+          const y = Math.sin(a) * rad;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        break;
+      }
+      case 'star': {
+        for (let i = 0; i < 10; i++) {
+          const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+          const rad = i % 2 === 0 ? r * 1.14 : r * 0.54;
+          const x = Math.cos(a) * rad;
+          const y = Math.sin(a) * rad;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        break;
+      }
+      case 'singularity': {
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2;
+          const rad = i % 3 === 0 ? r * 1.16 : r * 0.78;
+          const x = Math.cos(a) * rad;
+          const y = Math.sin(a) * rad;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        break;
+      }
+    }
+  }
+
+  private drawLauncher(
+    ctx: CanvasRenderingContext2D,
+    angle: number,
+    recoil: number,
+    isAimPhase: boolean,
+    ballsReady: number,
+    energyPenalty: number,
+    time: number
+  ): void {
+    ctx.save();
+    ctx.translate(LAUNCHER_X, LAUNCHER_Y);
+
+    // Subtle mounting arc
+    ctx.strokeStyle = 'rgba(0, 245, 255, 0.22)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+
+    // Rotating cannon barrel
+    ctx.save();
+    ctx.rotate(angle - Math.PI / 2);
+    const kick = recoil * 6;
+    ctx.translate(0, -kick);
+
+    const barrelCol = energyPenalty > 0 ? COLORS.red : COLORS.cyan;
+    ctx.fillStyle = '#0d1324';
+    ctx.strokeStyle = barrelCol;
+    ctx.lineWidth = 2;
+    ctx.shadowColor = barrelCol;
+    ctx.shadowBlur = isAimPhase ? 12 : 6;
+
+    roundRect(ctx, -7, -2, 14, 24, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Muzzle glowing tip
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-3.5, 17, 7, 3);
+    ctx.restore();
+
+    // Central emitter hub
+    const hubPulse = 0.7 + 0.3 * Math.sin(time * 6);
+    ctx.fillStyle = '#0d1324';
+    ctx.strokeStyle = COLORS.cyan;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = hexToRgba(COLORS.cyan, hubPulse);
+    ctx.beginPath();
+    ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Balls count pill tucked neatly beside launcher
+    ctx.font = '800 10px "JetBrains Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = COLORS.cyan;
+    ctx.fillText(`×${ballsReady}`, 20, 0);
+
+    if (energyPenalty > 0) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = COLORS.red;
+      ctx.fillText(`-${Math.round(energyPenalty * 100)}% CORR`, -20, 0);
+    }
+
+    ctx.restore();
+  }
+
+  private drawTrajectory(
+    ctx: CanvasRenderingContext2D,
+    trajectory: TrajectoryResult,
+    isDragging: boolean,
+    time: number
+  ): void {
+    const { points, impactPoint } = trajectory;
+    if (points.length < 2) return;
+
+    ctx.save();
+    const baseAlpha = isDragging ? 0.92 : 0.45;
+
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      const t = i / points.length;
+      const pulse = 0.75 + 0.25 * Math.sin(time * 10 - i * 0.45);
+      const alpha = (1 - t * 0.78) * baseAlpha * pulse;
+      const rad = (1 - t * 0.45) * (isDragging ? 3.2 : 2.3);
+
+      ctx.fillStyle = hexToRgba(COLORS.cyan, alpha);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (impactPoint) {
+      ctx.strokeStyle = hexToRgba(COLORS.yellow, isDragging ? 0.9 : 0.4);
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(impactPoint.x, impactPoint.y, 9 + Math.sin(time * 9) * 1.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private drawPegs(ctx: CanvasRenderingContext2D, pegs: Peg[], time: number): void {
+    for (let i = 0; i < pegs.length; i++) {
+      const peg = pegs[i];
+      if (!peg.alive) continue;
+
+      const appear = Math.min(1, peg.spawnAnim);
+      const scale = appear * (1 + peg.scaleKick * 0.35);
+      const r = peg.radius * scale;
+      if (r <= 0.5) continue;
+
+      const flash = peg.hitFlash > 0.05;
+      const pulse = 0.5 + 0.5 * Math.sin(time * 4.5 + peg.pulsePhase);
+
+      ctx.save();
+      ctx.translate(peg.x, peg.y);
+
+      switch (peg.type) {
+        case 'normal': {
+          const col = flash ? '#ffffff' : COLORS.cyan;
+          ctx.fillStyle = hexToRgba(col, flash ? 0.95 : 0.16);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2;
+          ctx.shadowColor = col;
+          ctx.shadowBlur = flash ? 18 : 8;
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = flash ? '#ffffff' : hexToRgba(COLORS.cyan, 0.85);
+          ctx.beginPath();
+          ctx.arc(0, 0, r * 0.32, 0, Math.PI * 2);
+          ctx.fill();
+          break;
+        }
+        case 'bomb': {
+          const col = flash ? '#ffffff' : COLORS.orange;
+          // Outer pulsing hazard halo
+          ctx.strokeStyle = hexToRgba(COLORS.orange, 0.22 + pulse * 0.25);
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, r + 3 + pulse * 2.5, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Octagon bomb body
+          ctx.fillStyle = hexToRgba(col, flash ? 0.95 : 0.26);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2.2;
+          ctx.shadowColor = col;
+          ctx.shadowBlur = 12;
+          drawPolygon(ctx, 8, r);
+          ctx.fill();
+          ctx.stroke();
+
+          // Hot inner core
+          ctx.fillStyle = COLORS.yellow;
+          drawPolygon(ctx, 4, r * 0.45);
+          ctx.fill();
+          break;
+        }
+        case 'divider': {
+          const col = flash ? '#ffffff' : COLORS.green;
+          ctx.fillStyle = hexToRgba(col, flash ? 0.95 : 0.22);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2.2;
+          ctx.shadowColor = col;
+          ctx.shadowBlur = 13;
+
+          // Diamond portal frame
+          ctx.save();
+          ctx.rotate(Math.PI / 4);
+          const s = r * 1.48;
+          roundRect(ctx, -s / 2, -s / 2, s, s, 3.5);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+
+          // Crisp x2 label
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '800 9px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('x2', 0, 0.5);
+          break;
+        }
+        case 'electric': {
+          const col = flash ? '#ffffff' : COLORS.violet;
+          ctx.fillStyle = hexToRgba(col, flash ? 0.95 : 0.24);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2.2;
+          ctx.shadowColor = col;
+          ctx.shadowBlur = 12;
+          drawPolygon(ctx, 6, r * 1.06);
+          ctx.fill();
+          ctx.stroke();
+
+          // Lightning bolt glyph
+          ctx.shadowBlur = 0;
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(1.5, -5.5);
+          ctx.lineTo(-2.8, 0.5);
+          ctx.lineTo(0.8, 0.5);
+          ctx.lineTo(-1.5, 5.5);
+          ctx.stroke();
+          break;
+        }
+        case 'corrupted': {
+          const col = flash ? '#ffffff' : COLORS.red;
+          // Danger ring
+          ctx.strokeStyle = hexToRgba(COLORS.red, 0.25 + pulse * 0.45);
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(0, 0, r + 4 + pulse * 2.5, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.rotate(time * 1.4);
+          ctx.fillStyle = hexToRgba(col, flash ? 0.95 : 0.34);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2;
+          ctx.shadowColor = col;
+          ctx.shadowBlur = 14;
+
+          // Jagged corrupted star
+          ctx.beginPath();
+          for (let k = 0; k < 10; k++) {
+            const a = (k / 10) * Math.PI * 2;
+            const rad = k % 2 === 0 ? r * 1.18 : r * 0.62;
+            const x = Math.cos(a) * rad;
+            const y = Math.sin(a) * rad;
+            if (k === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // Dark eye + HP pip if armored
+          ctx.fillStyle = peg.hp > 1 ? '#ffffff' : '#18050b';
+          ctx.beginPath();
+          ctx.arc(0, 0, r * 0.28, 0, Math.PI * 2);
+          ctx.fill();
+          break;
+        }
+      }
+
+      ctx.restore();
+    }
+  }
+
+  private drawCollectorSlots(
+    ctx: CanvasRenderingContext2D,
+    slots: CollectorSlot[],
+    time: number
+  ): void {
+    const h = SLOT_BOTTOM - SLOT_TOP;
+
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      const compressY = slot.compress * 8;
+      const sx = slot.x + 3;
+      const sw = slot.width - 6;
+      const sy = SLOT_TOP + 6 + compressY;
+      const sh = h - 8 - compressY;
+
+      ctx.save();
+
+      const glowAlpha = 0.14 + slot.flash * 0.55;
+      const grad = ctx.createLinearGradient(sx, sy, sx, sy + sh);
+      grad.addColorStop(0, hexToRgba(slot.color, glowAlpha));
+      grad.addColorStop(1, hexToRgba(slot.color, 0.04));
+
+      ctx.fillStyle = grad;
+      roundRect(ctx, sx, sy, sw, sh, 7);
+      ctx.fill();
+
+      // Top bright neon lip
+      ctx.strokeStyle = hexToRgba(slot.color, 0.65 + slot.flash * 0.35);
+      ctx.lineWidth = slot.kind === 'rebound' || slot.multiplier >= 5 ? 2.2 : 1.5;
+      ctx.shadowColor = slot.color;
+      ctx.shadowBlur = slot.flash > 0.1 ? 18 : 8;
+      roundRect(ctx, sx, sy, sw, sh, 7);
+      ctx.stroke();
+
+      // Slot label
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = slot.flash > 0.2 ? '#ffffff' : slot.color;
+      ctx.font =
+        slot.kind === 'rebound'
+          ? '800 11px "Orbitron", "JetBrains Mono", monospace'
+          : '900 16px "Orbitron", "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(slot.label, sx + sw / 2, sy + sh / 2 + (slot.kind === 'rebound' ? 5 : 0));
+
+      // Upward chevron icon on REBOTE slot
+      if (slot.kind === 'rebound') {
+        const bob = Math.sin(time * 7) * 2.5;
+        const cx = sx + sw / 2;
+        const cy = sy + 16 + bob;
+        ctx.strokeStyle = COLORS.green;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(cx - 7, cy + 4);
+        ctx.lineTo(cx, cy - 3);
+        ctx.lineTo(cx + 7, cy + 4);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    // Rounded neon divider pins between slots
+    for (let i = 1; i < slots.length; i++) {
+      const px = slots[i].x;
+      const py = SLOT_TOP + 2;
+      ctx.save();
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = COLORS.cyan;
+      ctx.lineWidth = 2;
+      ctx.shadowColor = COLORS.cyan;
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.arc(px, py, DIVIDER_PIN_RADIUS, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawBallTrails(ctx: CanvasRenderingContext2D, balls: Ball[]): void {
+    for (let i = 0; i < balls.length; i++) {
+      const b = balls[i];
+      if (!b.alive || b.trail.length < 2) continue;
+
+      const color = b.isSupernova ? COLORS.gold : b.isHeavy ? COLORS.orange : b.color;
+      for (let t = 1; t < b.trail.length; t++) {
+        const prev = b.trail[t - 1];
+        const curr = b.trail[t];
+        const ratio = t / b.trail.length;
+        ctx.strokeStyle = hexToRgba(color, ratio * (b.isSupernova ? 0.72 : 0.48));
+        ctx.lineWidth = b.radius * 1.55 * ratio;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(curr.x, curr.y);
+        ctx.stroke();
+      }
+    }
+  }
+
+  private drawBalls(ctx: CanvasRenderingContext2D, balls: Ball[], time: number): void {
+    for (let i = 0; i < balls.length; i++) {
+      const b = balls[i];
+      if (!b.alive) continue;
+
+      ctx.save();
+      ctx.translate(b.x, b.y);
+
+      if (b.isSupernova) {
+        // Golden Supernova Orb (merged overflow balls -> mega power)
+        const pulse = 1 + Math.sin(time * 18) * 0.12;
+        const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, b.radius * 2.4 * pulse);
+        glow.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+        glow.addColorStop(0.45, 'rgba(255, 215, 0, 0.85)');
+        glow.addColorStop(1, 'rgba(255, 107, 0, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(0, 0, b.radius * 2.4 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, b.radius * 1.15, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 0, b.radius * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (b.isHeavy) {
+        // Heavy Titan Sphere
+        ctx.fillStyle = COLORS.orange;
+        ctx.shadowColor = COLORS.orange;
+        ctx.shadowBlur = 14;
+        ctx.beginPath();
+        ctx.arc(0, 0, b.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = COLORS.yellow;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, b.radius * 0.62, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 0, b.radius * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Standard / Charged Neon Orb
+        ctx.fillStyle = b.color;
+        ctx.shadowColor = b.color;
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.arc(0, 0, b.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 0, b.radius * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+  }
+
+  private drawLasers(ctx: CanvasRenderingContext2D, effects: EffectsEngine): void {
+    for (let i = 0; i < effects.lasers.length; i++) {
+      const l = effects.lasers[i];
+      const alpha = Math.max(0, l.life / l.maxLife);
+
+      // Outer neon beam
+      ctx.strokeStyle = hexToRgba(l.color, alpha * 0.78);
+      ctx.lineWidth = l.width * (0.6 + alpha * 1.1);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(l.x1, l.y1);
+      ctx.lineTo(l.x2, l.y2);
+      ctx.stroke();
+
+      // Inner white-hot core
+      ctx.strokeStyle = hexToRgba('#ffffff', alpha * 0.95);
+      ctx.lineWidth = Math.max(1.5, l.width * 0.34 * alpha);
+      ctx.beginPath();
+      ctx.moveTo(l.x1, l.y1);
+      ctx.lineTo(l.x2, l.y2);
+      ctx.stroke();
+    }
+  }
+
+  private drawLightning(ctx: CanvasRenderingContext2D, effects: EffectsEngine): void {
+    for (let i = 0; i < effects.lightning.length; i++) {
+      const bolt = effects.lightning[i];
+      if (bolt.points.length < 2) continue;
+      const alpha = Math.max(0, bolt.life / bolt.maxLife);
+
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+
+      ctx.strokeStyle = hexToRgba(bolt.color, alpha * 0.85);
+      ctx.lineWidth = bolt.width * 2.1;
+      ctx.beginPath();
+      ctx.moveTo(bolt.points[0].x, bolt.points[0].y);
+      for (let k = 1; k < bolt.points.length; k++) {
+        ctx.lineTo(bolt.points[k].x, bolt.points[k].y);
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = hexToRgba('#ffffff', alpha);
+      ctx.lineWidth = bolt.width * 0.65;
+      ctx.stroke();
+    }
+  }
+
+  private drawShockwaves(ctx: CanvasRenderingContext2D, effects: EffectsEngine): void {
+    for (let i = 0; i < effects.shockwaves.length; i++) {
+      const sw = effects.shockwaves[i];
+      const alpha = Math.max(0, sw.life / sw.maxLife);
+      ctx.strokeStyle = hexToRgba(sw.color, alpha * 0.85);
+      ctx.lineWidth = sw.lineWidth * alpha;
+      ctx.beginPath();
+      ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  private drawParticles(ctx: CanvasRenderingContext2D, effects: EffectsEngine): void {
+    for (let i = 0; i < effects.particles.length; i++) {
+      const p = effects.particles[i];
+      ctx.fillStyle = hexToRgba(p.color, p.alpha);
+      if (p.shape === 'circle') {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * p.alpha, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.shape === 'diamond') {
+        const s = p.size * 1.2 * p.alpha;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y - s);
+        ctx.lineTo(p.x + s, p.y);
+        ctx.lineTo(p.x, p.y + s);
+        ctx.lineTo(p.x - s, p.y);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        const angle = Math.atan2(p.vy, p.vx);
+        const len = p.size * 2.8 * p.alpha;
+        ctx.strokeStyle = hexToRgba(p.color, p.alpha);
+        ctx.lineWidth = Math.max(1.2, p.size * 0.7 * p.alpha);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - Math.cos(angle) * len, p.y - Math.sin(angle) * len);
+        ctx.stroke();
+      }
+    }
+  }
+
+  private drawLiveTurnCounter(
+    ctx: CanvasRenderingContext2D,
+    turnDamage: number,
+    turnCombo: number
+  ): void {
+    ctx.save();
+    ctx.textBaseline = 'middle';
+
+    const col =
+      turnDamage >= 10000
+        ? COLORS.gold
+        : turnDamage >= 1500
+          ? COLORS.magenta
+          : turnDamage >= 250
+            ? COLORS.yellow
+            : COLORS.cyan;
+
+    // Left wing gauge: live turn damage
+    ctx.textAlign = 'center';
+    ctx.font = '700 8px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(206, 220, 250, 0.55)';
+    ctx.fillText('TURNO', 76, 128);
+
+    ctx.font = '900 15px "Orbitron", "JetBrains Mono", monospace';
+    ctx.fillStyle = hexToRgba(col, 0.96);
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 10;
+    ctx.fillText(formatNumber(turnDamage), 76, 146);
+
+    // Right wing gauge: live combo multiplier
+    if (turnCombo >= 3) {
+      ctx.shadowBlur = 0;
+      ctx.font = '700 8px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(206, 220, 250, 0.55)';
+      ctx.fillText('COMBO', BOARD_W - 76, 128);
+
+      ctx.font = '900 15px "Orbitron", "JetBrains Mono", monospace';
+      ctx.fillStyle = turnCombo >= 20 ? COLORS.gold : COLORS.cyan;
+      ctx.shadowColor = turnCombo >= 20 ? COLORS.gold : COLORS.cyan;
+      ctx.shadowBlur = 10;
+      ctx.fillText(`${turnCombo}x`, BOARD_W - 76, 146);
+    }
+    ctx.restore();
+  }
+
+  private drawFloatingNumbers(ctx: CanvasRenderingContext2D, effects: EffectsEngine): void {
+    for (let i = 0; i < effects.numbers.length; i++) {
+      const fn = effects.numbers[i];
+      const progress = 1 - fn.life / fn.maxLife;
+      const pop = progress < 0.14 ? 0.65 + (progress / 0.14) * 0.55 : 1.0;
+      const alpha = progress > 0.68 ? Math.max(0, 1 - (progress - 0.68) / 0.32) : 1;
+
+      ctx.save();
+      ctx.translate(fn.x, fn.y);
+      ctx.scale(fn.scale * pop, fn.scale * pop);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      const fontSize = fn.isCrit ? 19 : 15;
+      ctx.font = `900 ${fontSize}px "Orbitron", "JetBrains Mono", monospace`;
+
+      // Crisp dark outline for instant readability over additive flashes
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = hexToRgba('#07070d', alpha * 0.92);
+      ctx.strokeText(fn.text, 0, 0);
+
+      ctx.fillStyle = hexToRgba(fn.color, alpha);
+      ctx.shadowColor = fn.color;
+      ctx.shadowBlur = fn.isCrit ? 14 : 6;
+      ctx.fillText(fn.text, 0, 0);
+
+      if (fn.subtext) {
+        ctx.shadowBlur = 0;
+        ctx.font = '700 8px "JetBrains Mono", monospace';
+        ctx.fillStyle = hexToRgba('#ffffff', alpha * 0.85);
+        ctx.fillText(fn.subtext, 0, 13);
+      }
+
+      ctx.restore();
+    }
+  }
+}
+
+function drawPolygon(ctx: CanvasRenderingContext2D, sides: number, r: number): void {
+  ctx.beginPath();
+  for (let i = 0; i < sides; i++) {
+    const a = (i / sides) * Math.PI * 2 - Math.PI / 2;
+    const x = Math.cos(a) * r;
+    const y = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+function roundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return `rgba(255,255,255,${alpha})`;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
